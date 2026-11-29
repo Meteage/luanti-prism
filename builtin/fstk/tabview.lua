@@ -187,8 +187,9 @@ local function get_formspec(self)
 		out[#out + 1] = "anchor[0.5,0.5]"
 		out[#out + 1] = "bgcolor[;neither]"
 
-		-- dark scrim so text stays readable over the animated background
-		out[#out + 1] = ("box[0,0;%f,%f;#0a0c1066]"):format(W, H)
+		-- dark scrim so text stays readable over the background
+		local scrim = mm_game_theme.has_image_bg and "#0a0c10b4" or "#0a0c1066"
+		out[#out + 1] = ("box[0,0;%f,%f;%s]"):format(W, H, scrim)
 		out[#out + 1] = ("box[0,0;%f,%f;%s]"):format(SW, H, C.sidebar)
 		out[#out + 1] = ("box[%f,0;0.04,%f;#ffffff12]"):format(SW - 0.02, H)
 

@@ -28,15 +28,11 @@ function mm_game_theme.set_engine(hide_decorations)
 	core.set_topleft_text("")
 
 	local have_bg = false
-	if VERTICAL_LAYOUT then
-		core.set_background("overlay", "")
-		core.set_background("background", "")
-	else
-		local have_overlay = mm_game_theme.set_engine_single("overlay")
-		if not have_overlay then
-			have_bg = mm_game_theme.set_engine_single("background")
-		end
+	local have_overlay = mm_game_theme.set_engine_single("overlay")
+	if not have_overlay then
+		have_bg = mm_game_theme.set_engine_single("background")
 	end
+	mm_game_theme.has_image_bg = have_overlay or have_bg
 
 	mm_game_theme.clear_single("header")
 	mm_game_theme.clear_single("footer")
@@ -77,14 +73,15 @@ function mm_game_theme.set_game(gamedetails)
 
 	local have_bg = false
 	if VERTICAL_LAYOUT then
+		-- start from a clean slate so the previous game's images don't linger
 		core.set_background("overlay", "")
 		core.set_background("background", "")
-	else
-		local have_overlay = mm_game_theme.set_game_single("overlay", gamedetails)
-		if not have_overlay then
-			have_bg = mm_game_theme.set_game_single("background", gamedetails)
-		end
 	end
+	local have_overlay = mm_game_theme.set_game_single("overlay", gamedetails)
+	if not have_overlay then
+		have_bg = mm_game_theme.set_game_single("background", gamedetails)
+	end
+	mm_game_theme.has_image_bg = have_overlay or have_bg
 
 	mm_game_theme.clear_single("header")
 	mm_game_theme.clear_single("footer")
