@@ -200,7 +200,7 @@ local function get_formspec(tabview, name, tabdata)
 	-- hero ------------------------------------------------------------------
 	local hero_y, hero_h = 1.15, 3.0
 	-- flat panel: no screenshot behind the title
-	out[#out + 1] = ("box[0,%f;%f,%f;#0b0d10d8]"):format(hero_y, CW, hero_h)
+	out[#out + 1] = ("box[0,%f;%f,%f;#0b0d1080]"):format(hero_y, CW, hero_h)
 	out[#out + 1] = ("box[0,%f;%f,0.05;%s]"):format(hero_y, CW,
 			mm_theme.COLORS.accent .. "88")
 	out[#out + 1] = ("label[0.5,%f;%s]"):format(hero_y + 0.42,
