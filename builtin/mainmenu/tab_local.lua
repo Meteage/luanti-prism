@@ -241,7 +241,7 @@ local function get_formspec(tabview, name, tabdata)
 
 	-- world cards -----------------------------------------------------------
 	local cards_y = sec_y + 0.55
-	local options_h = 2.0
+	local options_h = TOUCH_UI and 2.6 or 2.0
 	local scroll_h = math.max(2.5, CH - cards_y - options_h)
 	local cols, gap = 3, 0.28
 	local card_w = (CW - 0.45 - gap * (cols - 1)) / cols
@@ -288,7 +288,11 @@ local function get_formspec(tabview, name, tabdata)
 	end
 
 	-- world options ---------------------------------------------------------
-	local opt_y = CH - 1.95
+	-- touch devices need wider spacing: the scaled-down font still renders
+	-- Chinese labels wide enough to collide at the desktop positions
+	local touch = TOUCH_UI
+	local cb_dx = touch and 5.8 or 2.7
+	local opt_y = CH - (touch and 2.55 or 1.95)
 	if world then
 		if disabled["creative_mode"] == nil then
 			out[#out + 1] = ("checkbox[0,%f;cb_creative_mode;%s;%s]"):format(
@@ -296,13 +300,13 @@ local function get_formspec(tabview, name, tabdata)
 					dump(core.settings:get_bool("creative_mode")))
 		end
 		if disabled["enable_damage"] == nil then
-			out[#out + 1] = ("checkbox[2.7,%f;cb_enable_damage;%s;%s]"):format(
-					opt_y, fgettext("Enable Damage"),
+			out[#out + 1] = ("checkbox[%f,%f;cb_enable_damage;%s;%s]"):format(
+					cb_dx, opt_y, fgettext("Enable Damage"),
 					dump(core.settings:get_bool("enable_damage")))
 		end
 		if disabled["enable_server"] == nil then
-			out[#out + 1] = ("checkbox[5.4,%f;cb_server;%s;%s]"):format(
-					opt_y, fgettext("Host Server"),
+			out[#out + 1] = ("checkbox[%f,%f;cb_server;%s;%s]"):format(
+					2 * cb_dx, opt_y, fgettext("Host Server"),
 					dump(core.settings:get_bool("enable_server")))
 		end
 	end
