@@ -347,7 +347,9 @@ local function get_formspec(dlgdata)
 				-- avoid everything being one long line.
 				core.formspec_escape(core.wrap_text(package.short_description, 80)), "]",
 
-			"style[view_", i, ";border=false]",
+			"style[view_", i, ";border=false;bgimg=",
+				core.formspec_escape(defaulttexturedir .. "ui_blank.png"),
+				";bgimg_middle=0]",
 			"style[view_", i, ":hovered;bgimg=", core.formspec_escape(defaulttexturedir .. "button_hover_semitrans.png"), "]",
 			"style[view_", i, ":pressed;bgimg=", core.formspec_escape(defaulttexturedir .. "button_press_semitrans.png"), "]",
 			"button[0,0;", cell_w, ",", cell_h, ";view_", i, ";]",
