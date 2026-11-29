@@ -28,22 +28,26 @@ function mm_game_theme.set_engine(hide_decorations)
 	core.set_topleft_text("")
 
 	local have_bg = false
-	local have_overlay = mm_game_theme.set_engine_single("overlay")
-
-	if not have_overlay then
-		have_bg = mm_game_theme.set_engine_single("background")
+	if VERTICAL_LAYOUT then
+		core.set_background("overlay", "")
+		core.set_background("background", "")
+	else
+		local have_overlay = mm_game_theme.set_engine_single("overlay")
+		if not have_overlay then
+			have_bg = mm_game_theme.set_engine_single("background")
+		end
 	end
 
 	mm_game_theme.clear_single("header")
 	mm_game_theme.clear_single("footer")
 	core.set_clouds(false)
 
-	if not hide_decorations then
+	if not hide_decorations and not VERTICAL_LAYOUT then
 		mm_game_theme.set_engine_single("header")
 		mm_game_theme.set_engine_single("footer")
 	end
 
-	local c = COLORS[core.settings:get("menu_theme")]
+	local c = VERTICAL_LAYOUT and COLORS.dark or COLORS[core.settings:get("menu_theme")]
 	if not core.settings:has("menu_theme") and os.date("%m-%d") == "10-31" then
 		c = COLORS.halloween
 	end
@@ -72,20 +76,25 @@ function mm_game_theme.set_game(gamedetails)
 	core.set_topleft_text(gamedetails.name)
 
 	local have_bg = false
-	local have_overlay = mm_game_theme.set_game_single("overlay", gamedetails)
-
-	if not have_overlay then
-		have_bg = mm_game_theme.set_game_single("background", gamedetails)
+	if VERTICAL_LAYOUT then
+		core.set_background("overlay", "")
+		core.set_background("background", "")
+	else
+		local have_overlay = mm_game_theme.set_game_single("overlay", gamedetails)
+		if not have_overlay then
+			have_bg = mm_game_theme.set_game_single("background", gamedetails)
+		end
 	end
 
 	mm_game_theme.clear_single("header")
 	mm_game_theme.clear_single("footer")
 	core.set_clouds(false)
 
-	mm_game_theme.set_game_single("header", gamedetails)
-	mm_game_theme.set_game_single("footer", gamedetails)
-
-	local c = COLORS[core.settings:get("menu_theme")]
+	if not VERTICAL_LAYOUT then
+		mm_game_theme.set_game_single("header", gamedetails)
+		mm_game_theme.set_game_single("footer", gamedetails)
+	end
+	local c = VERTICAL_LAYOUT and COLORS.dark or COLORS[core.settings:get("menu_theme")]
 	if not core.settings:has("menu_theme") and os.date("%m-%d") == "10-31" then
 		c = COLORS.halloween
 	end

@@ -9,6 +9,14 @@ GAMEBAR_H = 1.25
 GAMEBAR_OFFSET_DESKTOP = 0.375
 GAMEBAR_OFFSET_TOUCH = 0.15
 
+-- Vertical sidebar layout (desktop only for now)
+VERTICAL_LAYOUT = not core.settings:get_bool("touch_gui")
+SIDEBAR_W = 4.5
+CONTENT_X = 4.7
+CONTENT_Y = 0.35
+CONTENT_W = 0
+CONTENT_H = 0
+
 local menupath = core.get_mainmenu_path()
 local basepath = core.get_builtin_path()
 defaulttexturedir = core.get_texturepath_share() .. DIR_DELIM .. "base" ..
@@ -16,6 +24,7 @@ defaulttexturedir = core.get_texturepath_share() .. DIR_DELIM .. "base" ..
 
 dofile(basepath .. "common" .. DIR_DELIM .. "menu.lua")
 dofile(basepath .. "common" .. DIR_DELIM .. "filterlist.lua")
+dofile(basepath .. "fstk" .. DIR_DELIM .. "theme.lua")
 dofile(basepath .. "fstk" .. DIR_DELIM .. "buttonbar.lua")
 dofile(basepath .. "fstk" .. DIR_DELIM .. "dialog.lua")
 dofile(basepath .. "fstk" .. DIR_DELIM .. "tabview.lua")
@@ -108,6 +117,15 @@ local function init_globals()
 
 	-- Create main tabview
 	local tv_main = tabview_create("maintab", {x = MAIN_TAB_W, y = MAIN_TAB_H}, {x = 0, y = 0})
+
+	tv_main:set_vertical(VERTICAL_LAYOUT,
+			{sidebar_w = SIDEBAR_W, content_x = CONTENT_X, content_y = CONTENT_Y})
+
+	-- Sidebar sections
+	tabs.local_game.section = "游戏"
+	tabs.play_online.section = "游戏"
+	tabs.content.section = "内容"
+	tabs.about.section = "其他"
 
 	tv_main:set_autosave_tab(true)
 	tv_main:add(tabs.local_game)

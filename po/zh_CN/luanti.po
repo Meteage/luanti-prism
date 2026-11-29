@@ -812,9 +812,8 @@ msgid "Unable to install a $1 as a texture pack"
 msgstr "无法将$1安装为材质包"
 
 #: builtin/mainmenu/content/pkgmgr.lua
-#, fuzzy
 msgid "World mods"
-msgstr "世界专用mod"
+msgstr "世界模组"
 
 #. TRANSLATORS: $1 = server name
 #: builtin/mainmenu/dlg_clients_list.lua
@@ -1357,27 +1356,24 @@ msgid "Disable Texture Pack"
 msgstr "禁用材质包"
 
 #: builtin/mainmenu/tab_content.lua
-#, fuzzy
 msgid "Enable Texture Pack"
-msgstr "禁用材质包"
+msgstr "启用材质包"
 
 #: builtin/mainmenu/tab_content.lua
 msgid "Enabled texture packs are applied in priority order."
-msgstr ""
+msgstr "已启用的材质包按优先级顺序应用。"
 
 #: builtin/mainmenu/tab_content.lua
 msgid "If two packs provide the same texture, the one listed first wins."
-msgstr ""
+msgstr "如果两个材质包提供同一张贴图，列表中靠前的生效。"
 
 #: builtin/mainmenu/tab_content.lua
-#, fuzzy
 msgid "Move Down"
-msgstr "下一页"
+msgstr "下移"
 
 #: builtin/mainmenu/tab_content.lua
-#, fuzzy
 msgid "Move Up"
-msgstr "往左移动"
+msgstr "上移"
 
 #: builtin/mainmenu/tab_content.lua
 msgid "No dependencies."
@@ -1392,7 +1388,6 @@ msgid "Rename"
 msgstr "重命名"
 
 #: builtin/mainmenu/tab_content.lua
-#, fuzzy
 msgid "Texture packs"
 msgstr "材质包"
 
@@ -1537,9 +1532,8 @@ msgstr ""
 "$1"
 
 #: builtin/mainmenu/tab_online.lua
-#, fuzzy
 msgid "Possible filters"
-msgstr "双线性过滤"
+msgstr "可用过滤条件"
 
 #: builtin/mainmenu/tab_online.lua
 msgid "Public Servers"
@@ -1628,9 +1622,8 @@ msgid "Media..."
 msgstr "媒体..."
 
 #: src/client/fontengine.cpp
-#, fuzzy
 msgid "Failed to find a valid font"
-msgstr "无法找到可用字体"
+msgstr "找不到可用的字体"
 
 #: src/client/game.cpp src/client/render/pipeline.cpp src/client/shader.cpp
 #: src/server.cpp
@@ -1786,14 +1779,12 @@ msgid "Item definitions..."
 msgstr "物品定义..."
 
 #: src/client/game.cpp
-#, fuzzy
 msgid "KiB"
-msgstr "KiB/s"
+msgstr "KiB"
 
 #: src/client/game.cpp
-#, fuzzy
 msgid "MiB"
-msgstr "MiB/s"
+msgstr "MiB"
 
 #: src/client/game.cpp
 msgid "Minimap currently disabled by game or mod"
@@ -2068,19 +2059,16 @@ msgid "Profiler shown (page %d of %d)"
 msgstr "性能分析图已显示 (第 %d 页 共 %d 页)"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "A (Gamepad)"
-msgstr "游戏手柄"
+msgstr "A 键（手柄）"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "B (Gamepad)"
-msgstr "游戏手柄"
+msgstr "B 键（手柄）"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Back (Gamepad)"
-msgstr "游戏手柄"
+msgstr "Back 键（手柄）"
 
 #: src/client/keycode.cpp
 msgid "Backspace"
@@ -2112,26 +2100,24 @@ msgid "Control Key"
 msgstr "Control键"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Cross (Gamepad)"
-msgstr "游戏手柄"
+msgstr "Cross 键（手柄）"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "D-Pad Down"
-msgstr "下一页"
+msgstr "十字键下"
 
 #: src/client/keycode.cpp
 msgid "D-Pad Left"
-msgstr "左方向键"
+msgstr "十字键左"
 
 #: src/client/keycode.cpp
 msgid "D-Pad Right"
-msgstr "右方向键"
+msgstr "十字键右"
 
 #: src/client/keycode.cpp
 msgid "D-Pad Up"
-msgstr "上方向键"
+msgstr "十字键上"
 
 #: src/client/keycode.cpp
 msgid "Delete Key"
@@ -2139,7 +2125,7 @@ msgstr "删除键"
 
 #: src/client/keycode.cpp
 msgid "Down Arrow"
-msgstr "⇩"
+msgstr "下方向键"
 
 #: src/client/keycode.cpp
 msgid "End Key"
@@ -2148,22 +2134,21 @@ msgstr "End键"
 #: src/client/keycode.cpp
 #, fuzzy, c-format
 msgid "Gamepad Axis %d +"
-msgstr "游戏手柄"
+msgstr "手柄轴 %d +"
 
 #: src/client/keycode.cpp
 #, fuzzy, c-format
 msgid "Gamepad Axis %d -"
-msgstr "游戏手柄"
+msgstr "手柄轴 %d -"
 
 #: src/client/keycode.cpp
 #, fuzzy, c-format
 msgid "Gamepad Button %d"
-msgstr "第%d个鼠标按键"
+msgstr "手柄按键 %d"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Guide (Gamepad)"
-msgstr "游戏手柄"
+msgstr "Guide 键（手柄）"
 
 #: src/client/keycode.cpp
 msgid "Help Key"
@@ -2179,7 +2164,7 @@ msgstr "Insert键"
 
 #: src/client/keycode.cpp
 msgid "Left Arrow"
-msgstr "⇦"
+msgstr "左方向键"
 
 #: src/client/keycode.cpp
 msgid "Left Click"
@@ -2194,29 +2179,24 @@ msgid "Left Face Button (Gamepad)"
 msgstr "左方面板键（游戏手柄）"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Left Joystick Button"
-msgstr "摇杆类型"
+msgstr "左摇杆按键"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Left Joystick Down"
-msgstr "摇杆 ID"
+msgstr "左摇杆下"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Left Joystick Left"
-msgstr "摇杆类型"
+msgstr "左摇杆左"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Left Joystick Right"
-msgstr "摇杆类型"
+msgstr "左摇杆右"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Left Joystick Up"
-msgstr "摇杆类型"
+msgstr "左摇杆上"
 
 #: src/client/keycode.cpp
 msgid "Left Menu"
@@ -2227,14 +2207,12 @@ msgid "Left Shift"
 msgstr "左Shift键"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Left Shoulder"
-msgstr "左Shift键"
+msgstr "左肩键"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Left Trigger"
-msgstr "⇦"
+msgstr "左扳机"
 
 #. TRANSLATORS: Name of key
 #: src/client/keycode.cpp
@@ -2365,7 +2343,7 @@ msgstr "回车键"
 
 #: src/client/keycode.cpp
 msgid "Right Arrow"
-msgstr "⇨"
+msgstr "右方向键"
 
 #: src/client/keycode.cpp
 msgid "Right Click"
@@ -2381,27 +2359,23 @@ msgstr "右方面板键（游戏手柄）"
 
 #: src/client/keycode.cpp
 msgid "Right Joystick Button"
-msgstr "右侧摇杆按钮"
+msgstr "右摇杆按键"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Right Joystick Down"
-msgstr "摇杆 ID"
+msgstr "右摇杆下"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Right Joystick Left"
-msgstr "摇杆类型"
+msgstr "右摇杆左"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Right Joystick Right"
-msgstr "摇杆类型"
+msgstr "右摇杆右"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Right Joystick Up"
-msgstr "摇杆类型"
+msgstr "右摇杆上"
 
 #: src/client/keycode.cpp
 msgid "Right Menu"
@@ -2412,14 +2386,12 @@ msgid "Right Shift"
 msgstr "右Shift键"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Right Shoulder"
-msgstr "右Shift键"
+msgstr "右肩键"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Right Trigger"
-msgstr "⇨"
+msgstr "右扳机"
 
 #. TRANSLATORS: Name of key
 #: src/client/keycode.cpp
@@ -2444,9 +2416,8 @@ msgid "Secondary Right Paddle"
 msgstr "次级右桨"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Select Key"
-msgstr "Select键"
+msgstr "Select 键"
 
 #: src/client/keycode.cpp
 msgid "Shift Key"
@@ -2457,14 +2428,12 @@ msgid "Space"
 msgstr "空格"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Square (Gamepad)"
-msgstr "服务器名称"
+msgstr "Square 键（手柄）"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Start (Gamepad)"
-msgstr "启动游戏"
+msgstr "Start 键（手柄）"
 
 #: src/client/keycode.cpp
 msgid "Tab Key"
@@ -2483,19 +2452,16 @@ msgid "Triangle (Gamepad)"
 msgstr "三角形（游戏手柄）"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Up Arrow"
 msgstr "上方向键"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "X (Gamepad)"
-msgstr "游戏手柄"
+msgstr "X 键（手柄）"
 
 #: src/client/keycode.cpp
-#, fuzzy
 msgid "Y (Gamepad)"
-msgstr "游戏手柄"
+msgstr "Y 键（手柄）"
 
 #: src/client/minimap.cpp
 msgid "Minimap hidden"
@@ -2504,12 +2470,12 @@ msgstr "小地图已隐藏"
 #: src/client/minimap.cpp
 #, fuzzy, c-format
 msgid "Minimap in radar mode, Zoom x%.*f"
-msgstr "雷达模式小地图，放大至%d倍"
+msgstr "雷达模式小地图，缩放 x%.*f 倍"
 
 #: src/client/minimap.cpp
 #, fuzzy, c-format
 msgid "Minimap in surface mode, Zoom x%.*f"
-msgstr "地表模式小地图, 放大至%d倍"
+msgstr "地表模式小地图，缩放 x%.*f 倍"
 
 #: src/client/minimap.cpp
 msgid "Minimap in texture mode"
@@ -2986,9 +2952,8 @@ msgid "Acceleration of gravity, in nodes per second per second."
 msgstr "重力加速度，单位为方块每秒二次方。"
 
 #: src/settings_translation_file.cpp
-#, fuzzy
 msgid "Actions and Keybindings"
-msgstr "添加按键绑定"
+msgstr "操作与按键绑定"
 
 #: src/settings_translation_file.cpp
 msgid "Active Block Modifiers"
@@ -3110,9 +3075,8 @@ msgid "Append item name to tooltips"
 msgstr "添加物品名称至工具栏"
 
 #: src/settings_translation_file.cpp
-#, fuzzy
 msgid "Append the full item name to the tooltip of item stacks."
-msgstr "添加物品名称至工具栏。"
+msgstr "将完整物品名追加到物品堆叠的提示信息中。"
 
 #: src/settings_translation_file.cpp
 msgid "Apple trees noise"
@@ -3430,9 +3394,8 @@ msgid "Chat weblinks"
 msgstr "聊天网页链接"
 
 #: src/settings_translation_file.cpp
-#, fuzzy
 msgid "Choose theme colors for the main menu background."
-msgstr "主菜单背景使用云动画。"
+msgstr "选择主菜单背景的主题颜色。"
 
 #: src/settings_translation_file.cpp
 msgid "Chunk size"
@@ -3577,7 +3540,6 @@ msgstr ""
 "9 - 最佳压缩，最慢"
 
 #: src/settings_translation_file.cpp
-#, fuzzy
 msgid "Confirmation dialog before closing"
 msgstr "关闭前显示确认对话框"
 
@@ -4221,9 +4183,8 @@ msgid "Fallback font path"
 msgstr "后备字体路径"
 
 #: src/settings_translation_file.cpp
-#, fuzzy
 msgid "Fast approximate antialiasing"
-msgstr "过滤和抗锯齿"
+msgstr "快速近似抗锯齿"
 
 #: src/settings_translation_file.cpp
 msgid "Fast mode acceleration"
@@ -5093,14 +5054,12 @@ msgid "Joystick frustum sensitivity"
 msgstr "摇杆头灵敏度"
 
 #: src/settings_translation_file.cpp
-#, fuzzy
 msgid "Joystick inner dead zone"
-msgstr "摇杆死区"
+msgstr "摇杆内侧死区"
 
 #: src/settings_translation_file.cpp
-#, fuzzy
 msgid "Joystick outer dead zone"
-msgstr "摇杆死区"
+msgstr "摇杆外侧死区"
 
 #: src/settings_translation_file.cpp
 msgid ""
@@ -5241,14 +5200,12 @@ msgid "Keyboard and Mouse"
 msgstr "键盘和鼠标"
 
 #: src/settings_translation_file.cpp
-#, fuzzy
 msgid "Keyboard camera speed"
-msgstr "键盘和鼠标"
+msgstr "键盘相机速度"
 
 #: src/settings_translation_file.cpp
-#, fuzzy
 msgid "Keyboard-controlled camera rotation speed, in degrees per second."
-msgstr "垂直爬升速度（方块/秒）."
+msgstr "键盘控制相机旋转的速度（度/秒）。"
 
 #: src/settings_translation_file.cpp
 msgid "Kick players who sent more than X messages per 10 seconds."
@@ -5465,14 +5422,12 @@ msgid "Look down"
 msgstr "往下移动"
 
 #: src/settings_translation_file.cpp
-#, fuzzy
 msgid "Look left"
-msgstr "往左移动"
+msgstr "向左看"
 
 #: src/settings_translation_file.cpp
-#, fuzzy
 msgid "Look right"
-msgstr "往右移动"
+msgstr "向右看"
 
 #: src/settings_translation_file.cpp
 msgid "Look up"
@@ -5842,14 +5797,12 @@ msgid "Maximum users"
 msgstr "最大用户数"
 
 #: src/settings_translation_file.cpp
-#, fuzzy
 msgid "Measure time samples"
-msgstr "沙漠神庙"
+msgstr "测量时间采样数"
 
 #: src/settings_translation_file.cpp
-#, fuzzy
 msgid "Menu theme"
-msgstr "菜单键"
+msgstr "菜单主题"
 
 #: src/settings_translation_file.cpp
 msgid "Message of the day"
@@ -7396,9 +7349,8 @@ msgid "Toggle HUD"
 msgstr "启用/禁用HUD"
 
 #: src/settings_translation_file.cpp
-#, fuzzy
 msgid "Toggle Sneak key"
-msgstr "潜行键：切换"
+msgstr "切换潜行键"
 
 #: src/settings_translation_file.cpp
 msgid "Toggle automatic forward"
@@ -7413,9 +7365,8 @@ msgid "Toggle camera mode"
 msgstr "切换视角"
 
 #: src/settings_translation_file.cpp
-#, fuzzy
 msgid "Toggle camera update"
-msgstr "启用/禁用相机更新"
+msgstr "切换相机更新"
 
 #: src/settings_translation_file.cpp
 msgid "Toggle cinematic mode"
@@ -7434,9 +7385,8 @@ msgid "Toggle fullscreen"
 msgstr "切换全屏模式"
 
 #: src/settings_translation_file.cpp
-#, fuzzy
 msgid "Toggle large chat console"
-msgstr "大型聊天控制台"
+msgstr "切换大型聊天控制台"
 
 #: src/settings_translation_file.cpp
 msgid "Toggle pitchmove"
@@ -7495,9 +7445,8 @@ msgid "Transparency Sorting Distance"
 msgstr "透明度排序距离"
 
 #: src/settings_translation_file.cpp
-#, fuzzy
 msgid "Transparency Sorting Group by Buffers"
-msgstr "透明度排序距离"
+msgstr "按缓冲区分组的透明度排序"
 
 #: src/settings_translation_file.cpp
 msgid "Trees noise"
@@ -7747,7 +7696,6 @@ msgid "Volume when unfocused"
 msgstr "窗口未聚焦时音量"
 
 #: src/settings_translation_file.cpp
-#, fuzzy
 msgid "Volumetric Lighting"
 msgstr "体积光"
 
@@ -8121,3 +8069,31 @@ msgstr "无法将屏幕截图保存到“%s”"
 #~ "When enabled, crude liquid reflections are simulated.\n"
 #~ "Wave height, length and speed will affect these reflections."
 #~ msgstr "启用后，将模拟粗略的液面反射。波高、波长和波速会影响这些反射。"
+
+#: builtin/mainmenu/tab_local.lua
+msgid "Current game"
+msgstr "当前子游戏"
+
+#: builtin/mainmenu/tab_local.lua
+msgid "Worlds"
+msgstr "世界"
+
+#: builtin/mainmenu/tab_local.lua
+msgid "No worlds yet for this game."
+msgstr "这个子游戏还没有世界。"
+
+#: builtin/mainmenu/tab_local.lua
+msgid "$1 worlds"
+msgstr "$1 个世界"
+
+#: builtin/mainmenu/tab_local.lua
+msgid "New World"
+msgstr "新建世界"
+
+#: builtin/mainmenu/tab_local.lua
+msgid "Creative"
+msgstr "创造"
+
+#: builtin/mainmenu/tab_local.lua
+msgid "Survival"
+msgstr "生存"

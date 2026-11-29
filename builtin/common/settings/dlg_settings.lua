@@ -182,64 +182,64 @@ local function load()
 	get_setting_info("language").option_labels = {
 		[""] = fgettext_ne("(Use system language)"),
 		--ar = " [ar]", blacklisted
-		be = "Беларуская [be]",
-		bg = "Български [bg]",
-		ca = "Català [ca]",
-		cs = "Česky [cs]",
+		be = "袘械谢邪褉褍褋泻邪褟 [be]",
+		bg = "袘褗谢谐邪褉褋泻懈 [bg]",
+		ca = "Catal脿 [ca]",
+		cs = "膶esky [cs]",
 		cy = "Cymraeg [cy]",
 		da = "Dansk [da]",
 		de = "Deutsch [de]",
 		--dv = " [dv]", blacklisted
-		el = "Ελληνικά [el]",
+		el = "螘位位畏谓喂魏维 [el]",
 		en = "English [en]",
 		eo = "Esperanto [eo]",
-		es = "Español [es]",
+		es = "Espa帽ol [es]",
 		et = "Eesti [et]",
 		eu = "Euskara [eu]",
 		fi = "Suomi [fi]",
 		fil = "Wikang Filipino [fil]",
-		fr = "Français [fr]",
-		gd = "Gàidhlig [gd]",
+		fr = "Fran莽ais [fr]",
+		gd = "G脿idhlig [gd]",
 		gl = "Galego [gl]",
 		--he = " [he]", blacklisted
 		--hi = " [hi]", blacklisted
 		hu = "Magyar [hu]",
 		id = "Bahasa Indonesia [id]",
 		it = "Italiano [it]",
-		ja = "日本語 [ja]",
+		ja = "鏃ユ湰瑾?[ja]",
 		jbo = "Lojban [jbo]",
-		kk = "Қазақша [kk]",
+		kk = "覛邪蟹邪覜褕邪 [kk]",
 		--kn = " [kn]", blacklisted
-		ko = "한국어 [ko]",
-		ky = "Kırgızca / Кыргызча [ky]",
-		lt = "Lietuvių [lt]",
-		lv = "Latviešu [lv]",
-		mn = "Монгол [mn]",
-		mr = "मराठी [mr]",
+		ko = "頃滉淡鞏?[ko]",
+		ky = "K谋rg谋zca / 袣褘褉谐褘蟹褔邪 [ky]",
+		lt = "Lietuvi懦 [lt]",
+		lv = "Latvie拧u [lv]",
+		mn = "袦芯薪谐芯谢 [mn]",
+		mr = "啶ぐ啶距啷€ [mr]",
 		ms = "Bahasa Melayu [ms]",
 		--ms_Arab = " [ms_Arab]", blacklisted
-		nb = "Norsk Bokmål [nb]",
+		nb = "Norsk Bokm氓l [nb]",
 		nl = "Nederlands [nl]",
 		nn = "Norsk Nynorsk [nn]",
 		oc = "Occitan [oc]",
 		pl = "Polski [pl]",
-		pt = "Português [pt]",
-		pt_BR = "Português do Brasil [pt_BR]",
-		ro = "Română [ro]",
-		ru = "Русский [ru]",
-		sk = "Slovenčina [sk]",
-		sl = "Slovenščina [sl]",
-		sr_Cyrl = "Српски [sr_Cyrl]",
+		pt = "Portugu锚s [pt]",
+		pt_BR = "Portugu锚s do Brasil [pt_BR]",
+		ro = "Rom芒n膬 [ro]",
+		ru = "袪褍褋褋泻懈泄 [ru]",
+		sk = "Sloven膷ina [sk]",
+		sl = "Sloven拧膷ina [sl]",
+		sr_Cyrl = "小褉锌褋泻懈 [sr_Cyrl]",
 		sr_Latn = "Srpski (Latinica) [sr_Latn]",
 		sv = "Svenska [sv]",
 		sw = "Kiswahili [sw]",
 		--th = " [th]", blacklisted
-		tr = "Türkçe [tr]",
-		tt = "Tatarça [tt]",
-		uk = "Українська [uk]",
-		vi = "Tiếng Việt [vi]",
-		zh_CN = "中文 (简体) [zh_CN]",
-		zh_TW = "正體中文 (繁體) [zh_TW]",
+		tr = "T眉rk莽e [tr]",
+		tt = "Tatar莽a [tt]",
+		uk = "校泻褉邪褩薪褋褜泻邪 [uk]",
+		vi = "Ti岷縩g Vi峄噒 [vi]",
+		zh_CN = "涓枃 (绠€浣? [zh_CN]",
+		zh_TW = "姝ｉ珨涓枃 (绻侀珨) [zh_TW]",
 	}
 
 	get_setting_info("touch_controls").option_labels = {
@@ -541,21 +541,21 @@ local function get_formspec(dialogdata)
 		-- HACK: this is needed to allow resubmitting the same formspec
 		formspec_show_hack and " " or "",
 
-		"box[0,0;", tostring(tabsize.width), ",", tostring(tabsize.height), ";#0000008C]",
+		"box[0,0;", tostring(tabsize.width), ",", tostring(tabsize.height), ";#1d2128F2]",
 
 		("button[0,%f;%f,0.8;back;%s]"):format(
 				tabsize.height + 0.2, back_w,
 				-- TRANSLATORS: Button text to go back
 				fgettext("Back")),
 
-		("box[%f,%f;%f,0.8;#0000008C]"):format(
+		("box[%f,%f;%f,0.8;#171a20ff]"):format(
 			back_w + 0.2, tabsize.height + 0.2, checkbox_w),
 		("checkbox[%f,%f;show_technical_names;%s;%s]"):format(
 			back_w + 2*0.2, tabsize.height + 0.6,
 			-- TRANSLATORS: Checkbox that toggles displaying the technical setting names
 			fgettext("Show technical names"), tostring(show_technical_names)),
 
-		("box[%f,%f;%f,0.8;#0000008C]"):format(
+		("box[%f,%f;%f,0.8;#171a20ff]"):format(
 			back_w + 2*0.2 + checkbox_w, tabsize.height + 0.2, checkbox_w),
 		("checkbox[%f,%f;show_advanced;%s;%s]"):format(
 			back_w + 3*0.2 + checkbox_w, tabsize.height + 0.6,
@@ -574,8 +574,8 @@ local function get_formspec(dialogdata)
 		"container_end[]",
 		("scroll_container[0.25,1.25;%f,%f;leftscroll;vertical;0.1;0]"):format(
 			left_pane_width, tabsize.height - 1.5),
-		"style_type[button;border=false;bgcolor=#3333]",
-		"style_type[button:hover;border=false;bgcolor=#6663]",
+		"style_type[button;border=false;bgcolor=#262b34ff]",
+		"style_type[button:hover;border=false;bgcolor=#333a46ff]",
 	}
 
 	local y = 0
@@ -583,12 +583,12 @@ local function get_formspec(dialogdata)
 	for _, other_page in ipairs(filtered_pages) do
 		if other_page.section ~= last_section then
 			fs[#fs + 1] = ("label[0.1,%f;%s]"):format(
-				y + 0.41, core.colorize("#ff0", fgettext(other_page.section)))
+				y + 0.41, core.colorize("#c08b3e", fgettext(other_page.section)))
 			last_section = other_page.section
 			y = y + 0.82
 		end
 		fs[#fs + 1] = ("box[0,%f;%f,0.8;%s]"):format(
-			y, left_pane_width-left_pane_padding, other_page.id == page_id and "#467832FF" or "#3339")
+			y, left_pane_width-left_pane_padding, other_page.id == page_id and "#5a4a2aE6" or "#262b3499")
 		fs[#fs + 1] = ("button[0,%f;%f,0.8;page_%s;%s]")
 			:format(y, left_pane_width-left_pane_padding, other_page.id, fgettext(other_page.title))
 		y = y + 0.82

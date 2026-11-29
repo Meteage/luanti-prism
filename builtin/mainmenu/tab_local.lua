@@ -3,38 +3,36 @@
 -- SPDX-License-Identifier: LGPL-2.1-or-later
 
 
-local current_game, singleplayer_refresh_gamebar
+local current_game
 local valid_disabled_settings = {
-	["enable_damage"]=true,
-	["creative_mode"]=true,
-	["enable_server"]=true,
+	["enable_damage"] = true,
+	["creative_mode"] = true,
+	["enable_server"] = true,
 }
 
 -- Name and port stored to persist when updating the formspec
 local current_name = core.settings:get("name")
 local current_port = core.settings:get("port")
 
--- Currently chosen game in gamebar for theming and filtering
+local function tex(name)
+	return core.formspec_escape(defaulttexturedir .. name)
+end
+
+-- Currently chosen game (used for theming, filtering and the hero banner)
 function current_game()
 	local gameid = core.settings:get("menu_last_game")
 	local game = gameid and pkgmgr.find_by_gameid(gameid)
 	-- Fall back to first game installed if one exists.
 	if not game and #pkgmgr.games > 0 then
-
-		-- If devtest is the first game in the list and there is another
-		-- game available, pick the other game instead.
 		local picked_game
 		if pkgmgr.games[1].id == "devtest" and #pkgmgr.games > 1 then
 			picked_game = 2
 		else
 			picked_game = 1
 		end
-
 		game = pkgmgr.games[picked_game]
-		gameid = game.id
-		core.settings:set("menu_last_game", gameid)
+		core.settings:set("menu_last_game", game.id)
 	end
-
 	return game
 end
 
@@ -46,77 +44,12 @@ function apply_game(game)
 	mm_game_theme.set_game(game)
 
 	local index = filterlist.get_current_index(menudata.worldlist,
-		tonumber(core.settings:get("mainmenu_last_selected_world")))
-	if not index or index < 1 then
-		local selected = core.get_textlist_index("sp_worlds")
-		if selected ~= nil and selected < #menudata.worldlist:get_list() then
-			index = selected
-		else
-			index = #menudata.worldlist:get_list()
-		end
+			tonumber(core.settings:get("mainmenu_last_selected_world"))) or 0
+	local count = #menudata.worldlist:get_list()
+	if index < 1 then
+		index = count
 	end
 	menu_worldmt_legacy(index)
-end
-
-function singleplayer_refresh_gamebar()
-
-	local old_bar = ui.find_by_name("game_button_bar")
-	if old_bar ~= nil then
-		old_bar:delete()
-	end
-
-	-- Hide gamebar if no games are installed
-	if #pkgmgr.games == 0 then
-		return false
-	end
-
-	local function game_buttonbar_button_handler(fields)
-		for _, game in ipairs(pkgmgr.games) do
-			if fields["game_btnbar_" .. game.id] then
-				apply_game(game)
-				return true
-			end
-		end
-	end
-
-	local TOUCH_GUI = core.settings:get_bool("touch_gui")
-
-	local gamebar_pos_y = MAIN_TAB_H
-		+ TABHEADER_H -- tabheader included in formspec size
-		+ (TOUCH_GUI and GAMEBAR_OFFSET_TOUCH or GAMEBAR_OFFSET_DESKTOP)
-
-	local btnbar = buttonbar_create(
-			"game_button_bar",
-			{x = 0, y = gamebar_pos_y},
-			{x = MAIN_TAB_W, y = GAMEBAR_H},
-			"#000000",
-			game_buttonbar_button_handler)
-
-	for _, game in ipairs(pkgmgr.games) do
-		local btn_name = "game_btnbar_" .. game.id
-
-		local image = nil
-		local text = nil
-		local tooltip = core.formspec_escape(game.title)
-
-		if (game.menuicon_path or "") ~= "" then
-			image = core.formspec_escape(game.menuicon_path)
-		else
-			local part1 = game.id:sub(1,5)
-			local part2 = game.id:sub(6,10)
-			local part3 = game.id:sub(11)
-
-			text = part1 .. "\n" .. part2
-			if part3 ~= "" then
-				text = text .. "\n" .. part3
-			end
-		end
-		btnbar:add_button(btn_name, text, image, tooltip)
-	end
-
-	local plus_image = core.formspec_escape(defaulttexturedir .. "plus.png")
-	btnbar:add_button("game_open_cdb", "", plus_image, fgettext("Install games from ContentDB"))
-	return true
 end
 
 local function get_disabled_settings(game)
@@ -138,142 +71,296 @@ local function get_disabled_settings(game)
 			if valid_disabled_settings[value] then
 				disabled_settings[value] = state
 			else
-				core.log("error", "Invalid disabled setting in game.conf: "..tostring(value))
+				core.log("error", "Invalid disabled setting in game.conf: " .. tostring(value))
 			end
 		end
 	end
 	return disabled_settings
 end
 
+local function game_header(game)
+	if game and game.path then
+		local menu_dir = game.path .. DIR_DELIM .. "menu"
+		for _, f in ipairs(core.get_dir_list(menu_dir, false)) do
+			if f == "header.png" then
+				return menu_dir .. DIR_DELIM .. "header.png"
+			end
+		end
+	end
+	return nil
+end
+local function game_screenshot(game)
+	if game and game.path then
+		for _, f in ipairs(core.get_dir_list(game.path, false)) do
+			if f == "screenshot.png" then
+				return game.path .. DIR_DELIM .. "screenshot.png"
+			end
+		end
+	end
+	return defaulttexturedir .. "no_screenshot.png"
+end
+
+local function world_creative(world)
+	if not world then
+		return false
+	end
+	local conf = Settings(world.path .. DIR_DELIM .. "world.mt")
+	return conf and conf:get_bool("creative_mode") or false
+end
+
+local function set_selected(tabdata, index)
+	tabdata.sel = index
+	core.settings:set("mainmenu_last_selected_world",
+			menudata.worldlist:get_raw_index(index))
+	menu_worldmt_legacy(index)
+end
+
+local function text_link(out, x, y, w, id, label)
+	out[#out + 1] = ("label[%f,%f;%s]"):format(x, y, core.colorize("#8a909b", label))
+	out[#out + 1] = ("style[%s;border=false;bgcolor=#00000000]"):format(id)
+	out[#out + 1] = ("image_button[%f,%f;%f,0.5;%s;%s;]"):format(
+			x - 0.12, y - 0.1, w, tex("ui_blank.png"), id)
+end
+
 local function get_formspec(tabview, name, tabdata)
+	local CW = CONTENT_W or 15.5
+	local CH = CONTENT_H or 7.1
 
 	-- Point the player to ContentDB when no games are found
 	if #pkgmgr.games == 0 then
-		local W = tabview.width
-		local H = tabview.height
-
 		local hypertext = "<global valign=middle halign=center size=18>" ..
 				fgettext_ne("Luanti is a game-creation platform that allows you to play many different games.") .. "\n" ..
 				fgettext_ne("Luanti doesn't come with a game by default.") .. " " ..
 				fgettext_ne("You need to install a game before you can create a world.")
-
-		local button_y = H * 2/3 - 0.6
 		return table.concat({
-			"hypertext[0.375,0;", W - 2*0.375, ",", button_y, ";ht;", core.formspec_escape(hypertext), "]",
-			"button[5.25,", button_y, ";5,1.2;game_open_cdb;", fgettext("Install a game"), "]"})
+			"hypertext[0.375,0;", CW - 0.75, ",", CH * 0.6, ";ht;",
+			core.formspec_escape(hypertext), "]",
+			"button[", CW / 2 - 2.5, ",", CH * 0.7, ";5,1.2;game_open_cdb;",
+			fgettext("Install a game"), "]"})
 	end
-
-	local retval = ""
-
-	local index = core.get_textlist_index("sp_worlds") or filterlist.get_current_index(menudata.worldlist,
-				tonumber(core.settings:get("mainmenu_last_selected_world"))) or 0
 
 	local list = menudata.worldlist:get_list()
-	-- When changing tabs to a world list with fewer entries, the last index is selected (visually).
-	-- However, the formspec fields lag behind, thus 'index > #list' can be a valid choice.
-	local world = list and list[math.min(index, #list)]
-	local game
+	local index = filterlist.get_current_index(menudata.worldlist,
+			tonumber(core.settings:get("mainmenu_last_selected_world"))) or 0
+	if index < 1 and #list > 0 then
+		index = 1
+	end
+	if index > #list then
+		index = #list
+	end
+	tabdata.sel = index
 
-	if world then
-		game = pkgmgr.find_by_gameid(world.gameid)
+	local world = list[index]
+	local game = world and pkgmgr.find_by_gameid(world.gameid) or current_game()
+	local disabled = get_disabled_settings(game)
+
+	local out = {}
+
+	-- subgame icon strip (classic horizontal selector) ----------------------
+	local gameid = game and game.id
+	local icon_sz, icon_gap = 0.82, 0.16
+	local strip_n = #pkgmgr.games + 1
+	local strip_w = strip_n * (icon_sz + icon_gap)
+	local sx = 0.1
+	local sy = 0.1
+	out[#out + 1] = ("box[0,0;%f,1.02;#0b0d1080]"):format(CW)
+	for i, g in ipairs(pkgmgr.games) do
+		local ix = sx + (i - 1) * (icon_sz + icon_gap)
+		local icon = (g.menuicon_path or "") ~= "" and g.menuicon_path
+				or defaulttexturedir .. "no_screenshot.png"
+		out[#out + 1] = ("image[%f,%f;%f,%f;%s]"):format(ix, sy, icon_sz, icon_sz,
+				core.formspec_escape(icon))
+		if g.id == gameid then
+			out[#out + 1] = ("box[%f,%f;%f,0.05;%s]"):format(ix, sy + icon_sz + 0.03,
+					icon_sz, mm_theme.COLORS.accent)
+		end
+		out[#out + 1] = ("style[game_btn_%d;border=false;bgcolor=#00000000]"):format(i)
+		out[#out + 1] = ("image_button[%f,%f;%f,%f;%s;game_btn_%d;]"):format(
+				ix - 0.04, sy - 0.04, icon_sz + 0.08, icon_sz + 0.12,
+				tex("ui_blank.png"), i)
+	end
+	local px = sx + #pkgmgr.games * (icon_sz + icon_gap)
+	out[#out + 1] = ("image[%f,%f;%f,%f;%s]"):format(px + 0.12, sy + 0.12,
+			icon_sz - 0.24, icon_sz - 0.24, tex("plus.png"))
+	out[#out + 1] = "style[game_menu_install;border=false;bgcolor=#00000000]"
+	out[#out + 1] = ("image_button[%f,%f;%f,%f;%s;game_menu_install;]"):format(
+			px - 0.04, sy - 0.04, icon_sz + 0.08, icon_sz + 0.12, tex("ui_blank.png"))
+
+	-- hero ------------------------------------------------------------------
+	local hero_y, hero_h = 1.15, 3.9
+	out[#out + 1] = ("image[0,%f;%f,%f;%s]"):format(hero_y, CW, hero_h,
+			core.formspec_escape(game_screenshot(game)))
+	out[#out + 1] = ("image[0,%f;%f,%f;%s]"):format(hero_y, CW, hero_h,
+			tex("ui_hero_shade.png"))
+	out[#out + 1] = ("label[0.5,%f;%s]"):format(hero_y + hero_h - 2.45,
+			core.colorize(mm_theme.COLORS.accent, fgettext("Current game")))
+	local header = game_header(game)
+	if header then
+		out[#out + 1] = ("image[0.5,%f;7.0,0.75;%s]"):format(
+				hero_y + hero_h - 2.05, core.formspec_escape(header))
 	else
-		game = current_game()
+		out[#out + 1] = ("hypertext[0.5,%f;10,0.7;;<style size=30>%s</style>]"):format(
+				hero_y + hero_h - 2.05,
+				core.hypertext_escape(game and (game.title or game.id) or "?"))
 	end
-	local disabled_settings = get_disabled_settings(game)
-
-	local creative, damage, host = "", "", ""
-
-	-- Y offsets for game settings checkboxes
-	local y = 0.2
-	local yo = 0.5625
+	local meta = fgettext("$1 worlds", #list)
+	if game and game.author and game.author ~= "" then
+		meta = meta .. "   ·   " .. fgettext("by $1", game.author)
+	end
+	out[#out + 1] = ("label[0.5,%f;%s]"):format(hero_y + hero_h - 0.95,
+			core.colorize("#b9bec7", meta))
 
 	if world then
-		if disabled_settings["creative_mode"] == nil then
-			creative = "checkbox[0,"..y..";cb_creative_mode;".. fgettext("Creative Mode") .. ";" ..
-				dump(core.settings:get_bool("creative_mode")) .. "]"
-			y = y + yo
-		end
-		if disabled_settings["enable_damage"] == nil then
-			damage = "checkbox[0,"..y..";cb_enable_damage;".. fgettext("Enable Damage") .. ";" ..
-				dump(core.settings:get_bool("enable_damage")) .. "]"
-			y = y + yo
-		end
-		if disabled_settings["enable_server"] == nil then
-			host = "checkbox[0,"..y..";cb_server;".. fgettext("Host Server") ..";" ..
-				dump(core.settings:get_bool("enable_server")) .. "]"
-			y = y + yo
-		end
+		out[#out + 1] = mm_theme.primary("play")
+		out[#out + 1] = ("button[%f,%f;2.9,0.8;play;%s]"):format(
+				CW - 3.3, hero_y + hero_h - 0.9, fgettext("Play Game"))
 	end
 
-	retval = retval .. "container[5.25,4.875]"
+	-- section header --------------------------------------------------------
+	local sec_y = hero_y + hero_h + 0.35
+	out[#out + 1] = ("label[0,%f;%s]"):format(sec_y,
+			core.colorize(mm_theme.COLORS.text_dim, fgettext("Worlds")))
 	if world then
-		retval = retval ..
-				"button[0,0;3.225,0.8;world_delete;".. fgettext("Delete") .. "]" ..
-				"button[3.325,0;3.225,0.8;world_configure;".. fgettext("Select Mods") .. "]"
+		text_link(out, CW - 6.6, sec_y, 1.5, "world_delete", fgettext("Delete"))
+		text_link(out, CW - 4.9, sec_y, 2.2, "world_configure", fgettext("Select Mods"))
 	end
-	retval = retval ..
-			"button[6.65,0;3.225,0.8;world_create;".. fgettext("New") .. "]" ..
-			"container_end[]" ..
-			"container[0.375,0.375]" ..
-			creative ..
-			damage ..
-			host ..
-			"container_end[]" ..
-			"container[5.25,0.375]" ..
-			"label[0,0.2;".. fgettext("Select World:") .. "]"..
-			"textlist[0,0.5;9.875,3.9;sp_worlds;" ..
-			menu_render_worldlist() ..
-			";" .. index .. "]" ..
-			"container_end[]"
+	text_link(out, CW - 2.5, sec_y, 2.5, "world_create", "＋ " .. fgettext("New World"))
 
-	if core.settings:get_bool("enable_server") and disabled_settings["enable_server"] == nil then
-		retval = retval ..
-				"button[10.1875,5.925;4.9375,0.8;play;".. fgettext("Host Game") .. "]" ..
-				"container[0.375,0.375]" ..
-				"checkbox[0,"..y..";cb_server_announce;" .. fgettext("Announce Server") .. ";" ..
-				dump(core.settings:get_bool("server_announce")) .. "]"
+	-- world cards -----------------------------------------------------------
+	local cards_y = sec_y + 0.55
+	local options_h = 2.0
+	local scroll_h = math.max(2.5, CH - cards_y - options_h)
+	local cols, gap = 3, 0.28
+	local card_w = (CW - 0.45 - gap * (cols - 1)) / cols
+	local thumb_h = card_w * 9 / 16
+	local card_h = thumb_h + 0.78
 
-		-- Reset y so that the text fields always start at the same position,
-		-- regardless of whether some of the checkboxes are hidden.
-		y = 0.2 + 4 * yo + 0.35
-
-		retval = retval .. "field[0," .. y .. ";4.5,0.75;te_playername;" .. fgettext("Name") .. ";" ..
-				core.formspec_escape(current_name) .. "]"
-
-		y = y + 1.15 + 0.25
-
-		retval = retval .. "pwdfield[0," .. y .. ";4.5,0.75;te_passwd;" .. fgettext("Password") .. "]"
-
-		y = y + 1.15 + 0.25
-
-		local bind_addr = core.settings:get("bind_address")
-		if bind_addr ~= nil and bind_addr ~= "" then
-			retval = retval ..
-				"field[0," .. y .. ";3,0.75;te_serveraddr;" .. fgettext("Bind Address") .. ";" ..
-				core.formspec_escape(core.settings:get("bind_address")) .. "]" ..
-				-- TRANSLATORS: Network port
-				"field[3.25," .. y .. ";1.25,0.75;te_serverport;" .. fgettext("Port") .. ";" ..
-				core.formspec_escape(current_port) .. "]"
-		else
-			retval = retval ..
-				"field[0," .. y .. ";4.5,0.75;te_serverport;" .. fgettext("Server Port") .. ";" ..
-				core.formspec_escape(current_port) .. "]"
+	if #list == 0 then
+		out[#out + 1] = ("label[0.1,%f;%s]"):format(cards_y + 0.3,
+				core.colorize(mm_theme.COLORS.text_dim, fgettext("No worlds yet for this game.")))
+	else
+		out[#out + 1] = ("scroll_container[0,%f;%f,%f;world_scroll;vertical;0.1;0]"):format(
+				cards_y, CW - 0.2, scroll_h)
+		for i, w in ipairs(list) do
+			local cx = ((i - 1) % cols) * (card_w + gap)
+			local cy = math.floor((i - 1) / cols) * (card_h + gap)
+			local selected = (i == index)
+			out[#out + 1] = ("image[%f,%f;%f,%f;%s]"):format(cx, cy, card_w,
+					thumb_h, core.formspec_escape(game_screenshot(game)))
+			-- subtle per-card tint + mode badge
+			local tints = { "#d9a44110", "#4f7d3a10", "#5b7fa810", "#b4544a10" }
+			out[#out + 1] = ("box[%f,%f;%f,%f;%s]"):format(cx, cy, card_w, thumb_h,
+					tints[((i - 1) % #tints) + 1])
+			out[#out + 1] = ("box[%f,%f;1.6,0.36;#0a0c10C0]"):format(cx + 0.12, cy + 0.12)
+			out[#out + 1] = ("label[%f,%f;%s]"):format(cx + 0.2, cy + 0.2,
+					core.colorize("#d6d9df", world_creative(w) and fgettext("Creative") or fgettext("Survival")))
+			if selected then
+				out[#out + 1] = ("box[%f,%f;%f,0.05;%s]"):format(cx, cy, card_w, mm_theme.COLORS.accent)
+				out[#out + 1] = ("box[%f,%f;%f,0.05;%s]"):format(cx, cy + card_h - 0.05,
+						card_w, mm_theme.COLORS.accent)
+				out[#out + 1] = ("box[%f,%f;0.05,%f;%s]"):format(cx, cy, card_h, mm_theme.COLORS.accent)
+				out[#out + 1] = ("box[%f,%f;0.05,%f;%s]"):format(cx + card_w - 0.05, cy,
+						card_h, mm_theme.COLORS.accent)
+			end
+			out[#out + 1] = ("label[%f,%f;%s]"):format(cx + 0.1, cy + thumb_h + 0.1,
+					core.colorize(mm_theme.COLORS.text, core.formspec_escape(w.name)))
+			out[#out + 1] = ("label[%f,%f;%s]"):format(cx + 0.1, cy + thumb_h + 0.45,
+					core.colorize(mm_theme.COLORS.text_dim,
+							game and core.formspec_escape(game.title or game.id) or ""))
+			out[#out + 1] = ("style[world_card_%d;border=false;bgcolor=#00000000]"):format(i)
+			out[#out + 1] = ("image_button[%f,%f;%f,%f;%s;world_card_%d;]"):format(
+					cx, cy, card_w, card_h, tex("ui_blank.png"), i)
 		end
-
-		retval = retval .. "container_end[]"
-	elseif world then
-		retval = retval ..
-				"button[10.1875,5.925;4.9375,0.8;play;" .. fgettext("Play Game") .. "]"
+		out[#out + 1] = "scroll_container_end[]"
 	end
 
-	return retval
+	-- world options ---------------------------------------------------------
+	local opt_y = CH - 1.95
+	if world then
+		if disabled["creative_mode"] == nil then
+			out[#out + 1] = ("checkbox[0,%f;cb_creative_mode;%s;%s]"):format(
+					opt_y, fgettext("Creative Mode"),
+					dump(core.settings:get_bool("creative_mode")))
+		end
+		if disabled["enable_damage"] == nil then
+			out[#out + 1] = ("checkbox[2.7,%f;cb_enable_damage;%s;%s]"):format(
+					opt_y, fgettext("Enable Damage"),
+					dump(core.settings:get_bool("enable_damage")))
+		end
+		if disabled["enable_server"] == nil then
+			out[#out + 1] = ("checkbox[5.4,%f;cb_server;%s;%s]"):format(
+					opt_y, fgettext("Host Server"),
+					dump(core.settings:get_bool("enable_server")))
+		end
+	end
+
+	if core.settings:get_bool("enable_server") and disabled["enable_server"] == nil then
+		local fy = CH - 1.25
+		out[#out + 1] = ("field[0,%f;3.2,0.7;te_playername;%s;%s]"):format(
+				fy, fgettext("Name"), core.formspec_escape(current_name))
+		out[#out + 1] = ("pwdfield[3.4,%f;3.0,0.7;te_passwd;%s;]"):format(
+				fy, fgettext("Password"))
+		out[#out + 1] = ("field[6.6,%f;1.5,0.7;te_serverport;%s;%s]"):format(
+				fy, fgettext("Port"), core.formspec_escape(current_port))
+		out[#out + 1] = ("checkbox[8.4,%f;cb_server_announce;%s;%s]"):format(
+				fy + 0.2, fgettext("Announce Server"),
+				dump(core.settings:get_bool("server_announce")))
+	end
+
+	return table.concat(out)
+end
+
+local function start_game(this, fields, selected)
+	if selected == nil or selected < 1 then
+		return
+	end
+	gamedata.selected_world = menudata.worldlist:get_raw_index(selected)
+	if gamedata.selected_world == 0 then
+		return
+	end
+
+	local world = menudata.worldlist:get_raw_element(gamedata.selected_world)
+	local game_obj
+	if world then
+		game_obj = pkgmgr.find_by_gameid(world.gameid)
+		if game_obj then
+			core.settings:set("menu_last_game", game_obj.id)
+		end
+	end
+
+	local disabled_settings = get_disabled_settings(game_obj)
+	for k, _ in pairs(valid_disabled_settings) do
+		local v = disabled_settings[k]
+		if v ~= nil then
+			if k == "enable_server" and v == true then
+				error("Setting 'enable_server' cannot be force-enabled! The game.conf needs to be fixed.")
+			end
+			core.settings:set_bool(k, disabled_settings[k])
+		end
+	end
+
+	if core.settings:get_bool("enable_server") then
+		gamedata.mode       = "host"
+		gamedata.playername = fields["te_playername"] or current_name
+		gamedata.password   = fields["te_passwd"] or ""
+		gamedata.port       = fields["te_serverport"] or current_port
+		gamedata.address    = ""
+
+		core.settings:set("port", gamedata.port)
+		if fields["te_serveraddr"] ~= nil then
+			core.settings:set("bind_address", fields["te_serveraddr"])
+		end
+	else
+		gamedata.mode = "singleplayer"
+	end
+
+	core.start()
 end
 
 local function main_button_handler(this, fields, name, tabdata)
-
 	assert(name == "local")
 
-	if fields.game_open_cdb then
+	if fields.game_menu_install then
 		local maintab = ui.find_by_name("maintab")
 		local dlg = create_contentdb_dlg("game")
 		dlg:set_parent(maintab)
@@ -282,165 +369,105 @@ local function main_button_handler(this, fields, name, tabdata)
 		return true
 	end
 
-	if this.dlg_create_world_closed_at == nil then
-		this.dlg_create_world_closed_at = 0
-	end
-
-	local world_doubleclick = false
-
-	if fields["te_playername"] then
-		current_name = fields["te_playername"]
-	end
-
-	if fields["te_serverport"] then
-		current_port = fields["te_serverport"]
-	end
-
-	if fields["sp_worlds"] ~= nil then
-		local event = core.explode_textlist_event(fields["sp_worlds"])
-		local selected = core.get_textlist_index("sp_worlds")
-
-		menu_worldmt_legacy(selected)
-
-		if event.type == "DCL" then
-			world_doubleclick = true
-		end
-
-		if event.type == "CHG" and selected ~= nil then
-			core.settings:set("mainmenu_last_selected_world",
-				menudata.worldlist:get_raw_index(selected))
+	for i, g in ipairs(pkgmgr.games) do
+		if fields["game_btn_" .. i] then
+			apply_game(g)
 			return true
 		end
 	end
 
-	if menu_handle_key_up_down(fields,"sp_worlds","mainmenu_last_selected_world") then
-		return true
+	if this.dlg_create_world_closed_at == nil then
+		this.dlg_create_world_closed_at = 0
+	end
+
+	if fields["te_playername"] then
+		current_name = fields["te_playername"]
+	end
+	if fields["te_serverport"] then
+		current_port = fields["te_serverport"]
+	end
+
+	-- card selection / double-click to play
+	local list = menudata.worldlist:get_list()
+	for i = 1, #list do
+		if fields["world_card_" .. i] then
+			set_selected(tabdata, i)
+			local now = core.get_us_time()
+			local dbl = (this.last_world_card == i) and
+					(now - (this.last_world_card_time or 0) < 350000)
+			this.last_world_card = i
+			this.last_world_card_time = now
+			if dbl then
+				this.last_world_card = nil
+				start_game(this, fields, i)
+			end
+			return true
+		end
 	end
 
 	if fields["cb_creative_mode"] then
 		core.settings:set("creative_mode", fields["cb_creative_mode"])
-		local selected = core.get_textlist_index("sp_worlds")
-		menu_worldmt(selected, "creative_mode", fields["cb_creative_mode"])
-
+		menu_worldmt(tabdata.sel, "creative_mode", fields["cb_creative_mode"])
 		return true
 	end
 
 	if fields["cb_enable_damage"] then
 		core.settings:set("enable_damage", fields["cb_enable_damage"])
-		local selected = core.get_textlist_index("sp_worlds")
-		menu_worldmt(selected, "enable_damage", fields["cb_enable_damage"])
-
+		menu_worldmt(tabdata.sel, "enable_damage", fields["cb_enable_damage"])
 		return true
 	end
 
 	if fields["cb_server"] then
 		core.settings:set("enable_server", fields["cb_server"])
-
 		return true
 	end
 
 	if fields["cb_server_announce"] then
 		core.settings:set("server_announce", fields["cb_server_announce"])
-		local selected = core.get_textlist_index("srv_worlds")
-		menu_worldmt(selected, "server_announce", fields["cb_server_announce"])
-
+		menu_worldmt(tabdata.sel, "server_announce", fields["cb_server_announce"])
 		return true
 	end
 
-	if fields["play"] ~= nil or world_doubleclick or fields["key_enter"] then
-		local enter_key_duration = core.get_us_time() - this.dlg_create_world_closed_at
-		if world_doubleclick and enter_key_duration <= 200000 then -- 200 ms
-			this.dlg_create_world_closed_at = 0
-			return true
-		end
-
-		local selected = core.get_textlist_index("sp_worlds")
-		gamedata.selected_world = menudata.worldlist:get_raw_index(selected)
-
-		if selected == nil or gamedata.selected_world == 0 then
-			return true
-		end
-
-		-- Update last game
-		local world = menudata.worldlist:get_raw_element(gamedata.selected_world)
-		local game_obj
-		if world then
-			game_obj = pkgmgr.find_by_gameid(world.gameid)
-			core.settings:set("menu_last_game", game_obj.id)
-		end
-
-		local disabled_settings = get_disabled_settings(game_obj)
-		for k, _ in pairs(valid_disabled_settings) do
-			local v = disabled_settings[k]
-			if v ~= nil then
-				if k == "enable_server" and v == true then
-					error("Setting 'enable_server' cannot be force-enabled! The game.conf needs to be fixed.")
-				end
-				core.settings:set_bool(k, disabled_settings[k])
-			end
-		end
-
-		if core.settings:get_bool("enable_server") then
-			gamedata.mode       = "host"
-			gamedata.playername = fields["te_playername"]
-			gamedata.password   = fields["te_passwd"]
-			gamedata.port       = fields["te_serverport"]
-			gamedata.address    = ""
-
-			core.settings:set("port",gamedata.port)
-			if fields["te_serveraddr"] ~= nil then
-				core.settings:set("bind_address",fields["te_serveraddr"])
-			end
-		else
-			gamedata.mode = "singleplayer"
-		end
-
-		core.start()
+	if fields["play"] ~= nil or (fields["key_enter"] and tabdata.sel) then
+		start_game(this, fields, tabdata.sel)
 		return true
 	end
 
 	if fields["world_create"] ~= nil then
 		this.dlg_create_world_closed_at = 0
-		local create_world_dlg = create_create_world_dlg()
-		create_world_dlg:set_parent(this)
+		local dlg = create_create_world_dlg()
+		dlg:set_parent(this)
 		this:hide()
-		create_world_dlg:show()
+		dlg:show()
 		return true
 	end
 
 	if fields["world_delete"] ~= nil then
-		local selected = core.get_textlist_index("sp_worlds")
-		if selected ~= nil and
-			selected <= menudata.worldlist:size() then
-			local world = menudata.worldlist:get_list()[selected]
-			if world ~= nil and
-				world.name ~= nil and
-				world.name ~= "" then
-				local index = menudata.worldlist:get_raw_index(selected)
-				local delete_world_dlg = create_delete_world_dlg(world.name,index)
-				delete_world_dlg:set_parent(this)
+		local selected = tabdata.sel
+		if selected and selected <= menudata.worldlist:size() then
+			local world = list[selected]
+			if world and world.name and world.name ~= "" then
+				local raw = menudata.worldlist:get_raw_index(selected)
+				local dlg = create_delete_world_dlg(world.name, raw)
+				dlg:set_parent(this)
 				this:hide()
-				delete_world_dlg:show()
+				dlg:show()
 			end
 		end
-
 		return true
 	end
 
 	if fields["world_configure"] ~= nil then
-		local selected = core.get_textlist_index("sp_worlds")
-		if selected ~= nil then
-			local configdialog =
-				create_configure_world_dlg(
-						menudata.worldlist:get_raw_index(selected))
-
-			if (configdialog ~= nil) then
-				configdialog:set_parent(this)
+		local selected = tabdata.sel
+		if selected then
+			local dlg = create_configure_world_dlg(
+					menudata.worldlist:get_raw_index(selected))
+			if dlg then
+				dlg:set_parent(this)
 				this:hide()
-				configdialog:show()
+				dlg:show()
 			end
 		end
-
 		return true
 	end
 end
@@ -453,16 +480,8 @@ local function on_change(type)
 		else
 			mm_game_theme.set_engine()
 		end
-
-		if singleplayer_refresh_gamebar() then
-			ui.find_by_name("game_button_bar"):show()
-		end
 	elseif type == "LEAVE" then
 		menudata.worldlist:set_filtercriteria(nil)
-		local gamebar = ui.find_by_name("game_button_bar")
-		if gamebar then
-			gamebar:hide()
-		end
 	end
 end
 

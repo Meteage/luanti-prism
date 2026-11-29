@@ -272,7 +272,7 @@ local function create_world_formspec(dialogdata)
 	end
 
 	local retval =
-		"size[12.25,7.4,true]" ..
+		"size[12.25,6.6,true]" ..
 
 		-- Left side
 		"container[0,0]"..
@@ -315,8 +315,9 @@ local function create_world_formspec(dialogdata)
 		"container_end[]"..
 
 		-- Menu buttons
-		"container[0,6.9]"..
+		"container[0,6.0]"..
 		"button[3.25,0;3,0.5;world_create_cancel;" .. fgettext("Cancel") .. "]" ..
+		mm_theme.primary("world_create_confirm") ..
 		"button[6.25,0;3,0.5;world_create_confirm;" .. fgettext("Create") .. "]" ..
 		"container_end[]"
 

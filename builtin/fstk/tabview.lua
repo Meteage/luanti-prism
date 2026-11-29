@@ -31,6 +31,8 @@ local function add_tab(self,tab)
 		tabsize = tab.tabsize,
 		formspec_version = tab.formspec_version or 6,
 		on_change = tab.on_change,
+		section = tab.section,
+		nav_icon = tab.nav_icon,
 		tabdata = {},
 	}
 
@@ -45,17 +47,162 @@ local function add_tab(self,tab)
 end
 
 --------------------------------------------------------------------------------
+local NAV_ICONS = {
+	["local"] = "ui_nav_play.png",
+	online = "ui_nav_online.png",
+	content = "ui_nav_content.png",
+	about = "ui_nav_info.png",
+}
+
+local function nav_caption(self, tab)
+	local caption = tab.caption
+	if type(caption) == "function" then
+		caption = caption(self)
+	end
+	return caption
+end
+
+local function sidebar_row(out, x, w, y, name, label, icon, selected)
+	local C = mm_theme.COLORS
+	local h = 0.72
+	if selected then
+		out[#out + 1] = ("box[%f,%f;0.08,%f;%s]"):format(x, y, h, C.accent)
+	end
+	out[#out + 1] = ("image[%f,%f;0.38,0.38;%s]"):format(x + 0.2, y + 0.17,
+			mm_theme.tex(icon))
+	out[#out + 1] = ("label[%f,%f;%s]"):format(x + 0.75, y + 0.2,
+			core.colorize(selected and C.text or C.text_dim, label))
+	-- transparent click target, drawn last so it sits on top
+	out[#out + 1] = ("style[%s;border=false;bgcolor=#00000000]"):format(name)
+	out[#out + 1] = ("image_button[%f,%f;%f,%f;%s;%s;]"):format(x, y, w, h,
+			mm_theme.tex("ui_blank.png"), name)
+end
+
+local function sidebar_formspec(self, plan)
+	local C = mm_theme.COLORS
+	local SW, H = plan.SW, plan.H
+	local out = {}
+	local x = 0.35
+	local w = SW - 0.7
+
+	-- brand
+	out[#out + 1] = ("image[0.4,0.42;0.62,0.62;%s]"):format(mm_theme.tex("logo.png"))
+	out[#out + 1] = "label[1.14,0.6;Luanti]"
+	local version = ""
+	if core.get_version then
+		version = core.get_version().string or ""
+	end
+	out[#out + 1] = ("label[1.14,1.0;%s]"):format(core.colorize(C.text_dim, version))
+	out[#out + 1] = ("box[0.3,1.35;%f,0.04;%s]"):format(SW - 0.6, C.edge_light)
+
+	-- grouped pages (about is rendered at the bottom instead)
+	local y = 1.65
+	local last_section = nil
+	local about_index
+	for i, tab in ipairs(self.tablist) do
+		if tab.name == "about" then
+			about_index = i
+		else
+
+			sidebar_row(out, x, w, y, "tabselect_" .. i,
+					nav_caption(self, tab),
+					tab.nav_icon or NAV_ICONS[tab.name] or "ui_nav_info.png",
+					i == self.last_tab_index)
+			y = y + 0.84
+		end
+	end
+
+	-- bottom: about + settings
+	local by = H - 1.95
+	out[#out + 1] = ("box[0.3,%f;%f,0.04;%s]"):format(by - 0.3, SW - 0.6, C.edge_light)
+	if about_index then
+		sidebar_row(out, x, w, by, "tabselect_" .. about_index,
+				nav_caption(self, self.tablist[about_index]),
+				NAV_ICONS.about, about_index == self.last_tab_index)
+	end
+	if self.end_button then
+		sidebar_row(out, x, w, by + 0.82, self.end_button.name,
+				self.end_button.label, "settings_btn.png", false)
+	end
+	return table.concat(out)
+end
+
+--------------------------------------------------------------------------------
+local function get_window_formspec_size()
+	-- Use a logical size slightly larger than max_formspec_size so the engine
+	-- clamps it and the menu fills the whole window.
+	local aspect = 1.6
+	if core.get_window_info then
+		local info = core.get_window_info()
+		if info then
+			if info.size and info.size.y and info.size.y > 0 then
+				aspect = info.size.x / info.size.y
+			elseif info.max_formspec_size and info.max_formspec_size.y > 0 then
+				aspect = info.max_formspec_size.x / info.max_formspec_size.y
+			end
+		end
+	end
+	local H = 14.5
+	return H * aspect, H
+end
+
+--------------------------------------------------------------------------------
 local function get_formspec(self)
 	if self.hidden or (self.parent ~= nil and self.parent.hidden) then
 		return ""
 	end
 	local tab = self.tablist[self.last_tab_index]
+	local orig_tsize = tab.tabsize or { width = self.width, height = self.height }
+	local TOUCH_GUI = core.settings:get_bool("touch_gui")
+
+	local plan
+	if self.vertical then
+		local W, H = 25.0, 14.2
+		local SW = 4.6
+		local CX = SW + 0.95
+		local CY = 0.65
+		local CW = W - CX - 0.95
+		local CH = H - CY - 0.65
+		plan = { W = W, H = H, SW = SW, CX = CX, CY = CY, CW = CW, CH = CH }
+		CONTENT_X, CONTENT_Y, CONTENT_W, CONTENT_H = CX, CY, CW, CH
+
+		-- the old gamebar is replaced by the subgame switcher in the local tab
+		local bar = ui.find_by_name("game_button_bar")
+		if bar then
+			bar.hidden = true
+		end
+	end
 
 	local content, prepend = tab.get_formspec(self, tab.name, tab.tabdata, tab.tabsize)
 
-	local TOUCH_GUI = core.settings:get_bool("touch_gui")
+	if plan then
+		local C = mm_theme.COLORS
+		local W, H, SW = plan.W, plan.H, plan.SW
+		local out = {}
 
-	local orig_tsize = tab.tabsize or { width = self.width, height = self.height }
+		if tab.formspec_version then
+			out[#out + 1] = ("formspec_version[%d]"):format(tab.formspec_version)
+		end
+		out[#out + 1] = ("size[%f,%f,false]"):format(W, H)
+		out[#out + 1] = "anchor[0.5,0.5]"
+		out[#out + 1] = "bgcolor[;neither]"
+
+		-- dark scrim so text stays readable over the animated background
+		out[#out + 1] = ("box[0,0;%f,%f;#0a0c1066]"):format(W, H)
+		out[#out + 1] = ("box[0,0;%f,%f;%s]"):format(SW, H, C.sidebar)
+		out[#out + 1] = ("box[%f,0;0.04,%f;#ffffff12]"):format(SW - 0.02, H)
+
+		out[#out + 1] = ("label[%f,%f;%s]"):format(plan.CX, H - 0.4,
+				core.colorize("#3f4550", "Luanti " ..
+						(core.get_version and core.get_version().string or "")))
+
+		out[#out + 1] = sidebar_formspec(self, plan)
+		out[#out + 1] = ("container[%f,%f]"):format(plan.CX, plan.CY)
+		out[#out + 1] = content
+		out[#out + 1] = "container_end[]"
+		return table.concat(out)
+	end
+
 	local tsize = { width = orig_tsize.width, height = orig_tsize.height }
 	tsize.height = tsize.height
 		+ TABHEADER_H -- tabheader included in formspec size
@@ -82,8 +229,9 @@ local function get_formspec(self)
 	end
 
 	local formspec = (prepend or "")
-	formspec = formspec .. ("bgcolor[;neither]container[0,%f]box[0,0;%f,%f;#0000008C]"):format(
-			TABHEADER_H, orig_tsize.width, orig_tsize.height)
+	formspec = formspec .. ("bgcolor[;neither]container[0,%f]box[0,0;%f,%f;%s]box[0.1,0.1;%f,%f;%s]"):format(
+			TABHEADER_H, orig_tsize.width, orig_tsize.height, mm_theme.COLORS.edge_dark,
+			orig_tsize.width - 0.2, orig_tsize.height - 0.2, mm_theme.COLORS.panel)
 	formspec = formspec .. self:tab_header(tab_header_size) .. content
 
 	if self.end_button then
@@ -199,11 +347,20 @@ end
 
 --------------------------------------------------------------------------------
 local function handle_tab_buttons(self,fields)
+	for k in pairs(fields) do core.log('warning', 'TABF ' .. tostring(k)) end
 	--save tab selection to config file
 	if fields[self.name] then
 		local index = tonumber(fields[self.name])
 		switch_to_tab(self, index)
 		return true
+	end
+
+	-- vertical sidebar entries
+	for i = 1, #self.tablist do
+		if fields["tabselect_" .. i] then
+			switch_to_tab(self, i)
+			return true
+		end
 	end
 
 	return false
@@ -261,6 +418,14 @@ local tabview_metatable = {
 			function(self,handler) self.glb_evt_handler = handler end,
 	set_fixed_size =
 			function(self,state) self.fixed_size = state end,
+	set_vertical =
+			function(self, state, cfg)
+				self.vertical = state
+				cfg = cfg or {}
+				self.sidebar_w = cfg.sidebar_w or 4.5
+				self.content_x = cfg.content_x or 4.7
+				self.content_y = cfg.content_y or 0.15
+			end,
 	set_end_button =
 			function(self, v) self.end_button = v end,
 	tab_header = tab_header,
@@ -287,6 +452,10 @@ function tabview_create(name, size, tabheaderpos)
 	self.current_tab    = nil
 	self.last_tab_index = 1
 	self.tablist        = {}
+	self.vertical       = false
+	self.sidebar_w      = 4.5
+	self.content_x      = 4.7
+	self.content_y      = 0.15
 
 	self.autosave_tab   = false
 

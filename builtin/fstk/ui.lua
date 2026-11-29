@@ -129,7 +129,7 @@ function ui.update()
 			formspec = {ui.childlist[ui.default]:get_formspec()}
 		end
 	end
-	core.update_formspec(table.concat(formspec))
+	core.update_formspec(mm_theme.inject(table.concat(formspec)))
 end
 
 --------------------------------------------------------------------------------
