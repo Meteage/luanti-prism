@@ -3690,8 +3690,37 @@ void Game::drawScene(ProfilerGraph *graph, RunStats *stats)
 	if (isTouchShootlineUsed())
 		draw_crosshair = false;
 
-	this->m_rendering_engine->draw_scene(sky_color, this->m_game_ui->m_flags.show_hud,
-			draw_wield_tool, draw_crosshair);
+	// For the main menu thumbnail, render this frame without HUD/hand/crosshair.
+	// It's a single frame every ~20s, so this is not noticeable in practice.
+	const bool capture_thumbnail = !m_world_screenshot_path.empty() &&
+			m_screenshot_timer <= 0.0f && !m_is_paused && !isMenuActive();
+
+	this->m_rendering_engine->draw_scene(sky_color,
+			capture_thumbnail ? false : this->m_game_ui->m_flags.show_hud,
+			capture_thumbnail ? false : draw_wield_tool,
+			capture_thumbnail ? false : draw_crosshair);
+
+	if (capture_thumbnail) {
+		video::IImage *img = driver->createScreenShot();
+		if (img) {
+			// Downscale to keep world folders small (cards are ~300px wide)
+			const core::dimension2d<u32> dim = img->getDimension();
+			const u32 tw = 640;
+			const u32 th = std::max(1u, dim.Height * tw / dim.Width);
+			video::IImage *small = driver->createImage(img->getColorFormat(),
+					core::dimension2d<u32>(tw, th));
+			video::IImage *out = small ? small : img;
+			if (small)
+				img->copyToScaling(small);
+			if (!driver->writeImageToFile(out, m_world_screenshot_path.c_str()))
+				warningstream << "Failed to save world thumbnail: "
+						<< m_world_screenshot_path << std::endl;
+			if (small)
+				small->drop();
+			img->drop();
+		}
+		m_screenshot_timer = 20.0f;
+	}
 
 	/*
 		Profiler graph
@@ -3712,30 +3741,6 @@ void Game::drawScene(ProfilerGraph *graph, RunStats *stats)
 		this->driver->draw2DRectangle(color,
 					core::rect<s32>(0, 0, screensize.X, screensize.Y),
 					NULL);
-	}
-
-	// Save a clean thumbnail for the main menu world cards every ~20 seconds
-	if (!m_world_screenshot_path.empty() && m_screenshot_timer <= 0.0f &&
-			!m_is_paused && !isMenuActive()) {
-		video::IImage *img = driver->createScreenShot();
-		if (img) {
-			// Downscale to keep world folders small (cards are ~300px wide)
-			const core::dimension2d<u32> dim = img->getDimension();
-			const u32 tw = 640;
-			const u32 th = std::max(1u, dim.Height * tw / dim.Width);
-			video::IImage *small = driver->createImage(img->getColorFormat(),
-					core::dimension2d<u32>(tw, th));
-			video::IImage *out = small ? small : img;
-			if (small)
-				img->copyToScaling(small);
-			if (!driver->writeImageToFile(out, m_world_screenshot_path.c_str()))
-				warningstream << "Failed to save world thumbnail: "
-						<< m_world_screenshot_path << std::endl;
-			if (small)
-				small->drop();
-			img->drop();
-		}
-		m_screenshot_timer = 20.0f;
 	}
 
 	// Must be called immediately before endScene() to capture the rendered frame
