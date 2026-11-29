@@ -8097,3 +8097,19 @@ msgstr "创造"
 #: builtin/mainmenu/tab_local.lua
 msgid "Survival"
 msgstr "生存"
+
+#: builtin/mainmenu/tab_local.lua
+msgid "No downloads in progress"
+msgstr "没有正在进行的下载"
+
+#: builtin/mainmenu/tab_local.lua
+msgid "Downloading:"
+msgstr "正在下载："
+
+#: builtin/mainmenu/tab_local.lua
+msgid "Queued:"
+msgstr "排队中："
+
+#: builtin/mainmenu/tab_local.lua
+msgid "Click to see the download queue"
+msgstr "点击查看下载队列"

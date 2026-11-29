@@ -256,7 +256,7 @@ local function get_formspec(dlgdata)
 
 		-- Bottom-right: updating
 		"container[", W - 3, ",0]",
-		"style[status,downloading,queued;border=false]",
+		"style[status,queued;border=false]",
 	}
 
 	if contentdb.number_downloading > 0 then
@@ -301,7 +301,8 @@ local function get_formspec(dlgdata)
 
 	-- download/queued tooltips always have the same message
 	local tooltip_colors = ";#dff6f5;#302c2e]"
-	formspec[#formspec + 1] = "tooltip[downloading;" .. fgettext("Downloading...") .. tooltip_colors
+	formspec[#formspec + 1] = "tooltip[downloading;" ..
+			fgettext("Click to see the download queue") .. tooltip_colors
 	-- TRANSLATORS: A download is queued
 	formspec[#formspec + 1] = "tooltip[queued;" .. fgettext("Queued") .. tooltip_colors
 
@@ -456,6 +457,51 @@ local function handle_submit(this, fields)
 			contentdb.filter_packages(search_string, filter_type)
 			return true
 		end
+	end
+
+	if fields.downloading then
+		-- Show what is currently downloading / queued
+		local active, queued = {}, {}
+		for _, p in ipairs(contentdb.packages_full) do
+			if p.downloading then
+				table.insert(active, p.title or p.name)
+			elseif p.queued then
+				table.insert(queued, p.title or p.name)
+			end
+		end
+		if #queued == 0 then
+			for _, item in ipairs(contentdb.download_queue) do
+				if item.package then
+					table.insert(queued, item.package.title or item.package.name)
+				end
+			end
+		end
+
+		local lines = {}
+		if #active > 0 then
+			table.insert(lines, fgettext("Downloading:"))
+			for _, name in ipairs(active) do
+				table.insert(lines, "  • " .. core.formspec_escape(name))
+			end
+		end
+		if #queued > 0 then
+			if #lines > 0 then
+				table.insert(lines, "")
+			end
+			table.insert(lines, fgettext("Queued:"))
+			for _, name in ipairs(queued) do
+				table.insert(lines, "  • " .. core.formspec_escape(name))
+			end
+		end
+		if #lines == 0 then
+			lines[1] = fgettext("No downloads in progress")
+		end
+
+		local dlg = messagebox("cdb_downloads_info", table.concat(lines, "\n"))
+		dlg:set_parent(this)
+		this:hide()
+		dlg:show()
+		return true
 	end
 
 	if fields.update_all then
