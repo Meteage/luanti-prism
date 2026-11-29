@@ -348,15 +348,44 @@ void ClientLauncher::config_guienv()
 {
 	gui::IGUISkin *skin = guienv->getSkin();
 
-	skin->setColor(gui::EGDC_WINDOW_SYMBOL, video::SColor(255, 255, 255, 255));
-	skin->setColor(gui::EGDC_BUTTON_TEXT, video::SColor(255, 255, 255, 255));
-	skin->setColor(gui::EGDC_3D_LIGHT, video::SColor(0, 0, 0, 0));
-	skin->setColor(gui::EGDC_3D_HIGH_LIGHT, video::SColor(255, 30, 30, 30));
-	skin->setColor(gui::EGDC_3D_SHADOW, video::SColor(255, 0, 0, 0));
-	skin->setColor(gui::EGDC_HIGH_LIGHT, video::SColor(255, 70, 120, 50));
-	skin->setColor(gui::EGDC_HIGH_LIGHT_TEXT, video::SColor(255, 255, 255, 255));
-	skin->setColor(gui::EGDC_EDITABLE, video::SColor(255, 128, 128, 128));
-	skin->setColor(gui::EGDC_FOCUSED_EDITABLE, video::SColor(255, 96, 134, 49));
+	// Pixel/retro theme: warm off-white text on dark slate surfaces with a
+	// muted gold accent. Kept in one place so the whole UI stays consistent.
+	const video::SColor col_text(255, 232, 226, 210);
+	const video::SColor col_surface(255, 38, 43, 52);
+	const video::SColor col_surface_dark(255, 26, 30, 37);
+	const video::SColor col_surface_light(255, 52, 58, 70);
+	const video::SColor col_surface_highlight(255, 62, 70, 85);
+	const video::SColor col_shadow(255, 16, 19, 24);
+	const video::SColor col_shadow_dark(255, 8, 9, 12);
+	const video::SColor col_accent(255, 192, 139, 62);
+	const video::SColor col_accent_text(255, 23, 20, 15);
+	const video::SColor col_field(255, 21, 24, 29);
+	const video::SColor col_field_focus(255, 36, 43, 55);
+
+	skin->setColor(gui::EGDC_WINDOW_SYMBOL, col_text);
+	skin->setColor(gui::EGDC_BUTTON_TEXT, col_text);
+	skin->setColor(gui::EGDC_3D_FACE, col_surface);
+	skin->setColor(gui::EGDC_3D_LIGHT, col_surface_light);
+	skin->setColor(gui::EGDC_3D_HIGH_LIGHT, col_surface_highlight);
+	skin->setColor(gui::EGDC_3D_SHADOW, col_shadow);
+	skin->setColor(gui::EGDC_3D_DARK_SHADOW, col_shadow_dark);
+	skin->setColor(gui::EGDC_ACTIVE_BORDER, col_accent);
+	skin->setColor(gui::EGDC_INACTIVE_BORDER, col_surface_light);
+	skin->setColor(gui::EGDC_ACTIVE_CAPTION, col_surface);
+	skin->setColor(gui::EGDC_INACTIVE_CAPTION, col_surface_dark);
+	skin->setColor(gui::EGDC_APP_WORKSPACE, col_surface_dark);
+	skin->setColor(gui::EGDC_GRAY_TEXT, video::SColor(255, 154, 161, 173));
+	skin->setColor(gui::EGDC_HIGH_LIGHT, col_accent);
+	skin->setColor(gui::EGDC_HIGH_LIGHT_TEXT, col_accent_text);
+	skin->setColor(gui::EGDC_TOOLTIP, col_text);
+	skin->setColor(gui::EGDC_TOOLTIP_BACKGROUND, col_surface_dark);
+	skin->setColor(gui::EGDC_SCROLLBAR, col_surface);
+	skin->setColor(gui::EGDC_WINDOW, col_surface_dark);
+	skin->setColor(gui::EGDC_ICON, col_text);
+	skin->setColor(gui::EGDC_ICON_HIGH_LIGHT, video::SColor(255, 255, 255, 255));
+	skin->setColor(gui::EGDC_EDITABLE, col_field);
+	skin->setColor(gui::EGDC_GRAY_EDITABLE, video::SColor(255, 40, 45, 55));
+	skin->setColor(gui::EGDC_FOCUSED_EDITABLE, col_field_focus);
 
 	float density = rangelim(g_settings->getFloat("gui_scaling"), 0.5f, 20) *
 		RenderingEngine::getDisplayDensity();

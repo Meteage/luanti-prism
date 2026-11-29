@@ -3254,7 +3254,7 @@ void GUIFormSpecMenu::regenerateGui(v2u32 screensize)
 	m_bgfullscreen = false;
 
 	m_formspec_version = 1;
-	m_bgcolor = video::SColor(140, 0, 0, 0);
+	m_bgcolor = video::SColor(238, 26, 30, 37);
 	m_tabheader_upper_edge = 0;
 
 	{
@@ -3267,8 +3267,8 @@ void GUIFormSpecMenu::regenerateGui(v2u32 screensize)
 		);
 	}
 
-	m_default_tooltip_bgcolor = video::SColor(255,110,130,60);
-	m_default_tooltip_color = video::SColor(255,255,255,255);
+	m_default_tooltip_bgcolor = video::SColor(245, 26, 30, 37);
+	m_default_tooltip_color = video::SColor(255, 232, 226, 210);
 
 	// Add tooltip
 	{

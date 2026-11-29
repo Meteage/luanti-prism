@@ -10,6 +10,7 @@
 #include "threading/event.h"
 #include "config.h"
 #include "exceptions.h"
+#include "filesys.h"
 #include "debug.h"
 #include "log.h"
 #include "porting.h"
@@ -29,6 +30,27 @@ static std::string default_user_agent()
 	ret.append(g_version_string).append(" (").append(porting::get_sysinfo()).append(")");
 	return ret;
 }
+
+#ifdef _WIN32
+// The MSYS2/clang64 libcurl is built with a POSIX default CA bundle path
+// ("/clang64/etc/ssl/certs/ca-bundle.crt") which does not resolve on native
+// Windows. Use a ca-bundle.crt shipped next to the binaries instead.
+static const char *get_default_ca_bundle()
+{
+	static const std::string path = []() -> std::string {
+		const std::string candidates[] = {
+			porting::path_share + DIR_DELIM "ca-bundle.crt",
+			porting::path_share + DIR_DELIM "bin" DIR_DELIM "ca-bundle.crt",
+		};
+		for (const auto &p : candidates) {
+			if (fs::PathExists(p))
+				return p;
+		}
+		return std::string();
+	}();
+	return path.empty() ? nullptr : path.c_str();
+}
+#endif
 
 HTTPFetchRequest::HTTPFetchRequest() :
 	timeout(g_settings->getS32("curl_timeout")),
@@ -253,6 +275,11 @@ HTTPFetchOngoing::HTTPFetchOngoing(const HTTPFetchRequest &request_,
 	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
 	curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 3L);
 	curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, ""); // = all supported ones
+
+#ifdef _WIN32
+	if (const char *ca_bundle = get_default_ca_bundle())
+		curl_easy_setopt(curl, CURLOPT_CAINFO, ca_bundle);
+#endif
 
 	std::string bind_address = g_settings->get("bind_address");
 	if (request.use_bind_address && !bind_address.empty()) {
