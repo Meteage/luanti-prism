@@ -3719,9 +3719,20 @@ void Game::drawScene(ProfilerGraph *graph, RunStats *stats)
 			!m_is_paused && !isMenuActive()) {
 		video::IImage *img = driver->createScreenShot();
 		if (img) {
-			if (!driver->writeImageToFile(img, m_world_screenshot_path.c_str()))
+			// Downscale to keep world folders small (cards are ~300px wide)
+			const core::dimension2d<u32> dim = img->getDimension();
+			const u32 tw = 640;
+			const u32 th = std::max(1u, dim.Height * tw / dim.Width);
+			video::IImage *small = driver->createImage(img->getColorFormat(),
+					core::dimension2d<u32>(tw, th));
+			video::IImage *out = small ? small : img;
+			if (small)
+				img->copyToScaling(small);
+			if (!driver->writeImageToFile(out, m_world_screenshot_path.c_str()))
 				warningstream << "Failed to save world thumbnail: "
 						<< m_world_screenshot_path << std::endl;
+			if (small)
+				small->drop();
 			img->drop();
 		}
 		m_screenshot_timer = 20.0f;
