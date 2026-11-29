@@ -198,33 +198,33 @@ local function get_formspec(tabview, name, tabdata)
 			px - 0.04, sy - 0.04, icon_sz + 0.08, icon_sz + 0.12, tex("ui_blank.png"))
 
 	-- hero ------------------------------------------------------------------
-	local hero_y, hero_h = 1.15, 3.9
-	out[#out + 1] = ("image[0,%f;%f,%f;%s]"):format(hero_y, CW, hero_h,
-			core.formspec_escape(game_screenshot(game)))
-	out[#out + 1] = ("image[0,%f;%f,%f;%s]"):format(hero_y, CW, hero_h,
-			tex("ui_hero_shade.png"))
-	out[#out + 1] = ("label[0.5,%f;%s]"):format(hero_y + hero_h - 2.45,
+	local hero_y, hero_h = 1.15, 3.0
+	-- flat panel: no screenshot behind the title
+	out[#out + 1] = ("box[0,%f;%f,%f;#0b0d10d8]"):format(hero_y, CW, hero_h)
+	out[#out + 1] = ("box[0,%f;%f,0.05;%s]"):format(hero_y, CW,
+			mm_theme.COLORS.accent .. "88")
+	out[#out + 1] = ("label[0.5,%f;%s]"):format(hero_y + 0.42,
 			core.colorize(mm_theme.COLORS.accent, fgettext("Current game")))
 	local header = game_header(game)
 	if header then
-		out[#out + 1] = ("image[0.5,%f;7.0,0.75;%s]"):format(
-				hero_y + hero_h - 2.05, core.formspec_escape(header))
+		out[#out + 1] = ("image[0.5,%f;13.0,1.5;%s]"):format(
+				hero_y + 0.72, core.formspec_escape(header))
 	else
-		out[#out + 1] = ("hypertext[0.5,%f;10,0.7;;<style size=30>%s</style>]"):format(
-				hero_y + hero_h - 2.05,
+		out[#out + 1] = ("hypertext[0.5,%f;14,1.3;;<style size=52>%s</style>]"):format(
+				hero_y + 0.78,
 				core.hypertext_escape(game and (game.title or game.id) or "?"))
 	end
 	local meta = fgettext("$1 worlds", #list)
 	if game and game.author and game.author ~= "" then
 		meta = meta .. "   ·   " .. fgettext("by $1", game.author)
 	end
-	out[#out + 1] = ("label[0.5,%f;%s]"):format(hero_y + hero_h - 0.95,
+	out[#out + 1] = ("label[0.5,%f;%s]"):format(hero_y + 2.42,
 			core.colorize("#b9bec7", meta))
 
 	if world then
 		out[#out + 1] = mm_theme.primary("play")
 		out[#out + 1] = ("button[%f,%f;2.9,0.8;play;%s]"):format(
-				CW - 3.3, hero_y + hero_h - 0.9, fgettext("Play Game"))
+				CW - 3.3, hero_y + 2.0, fgettext("Play Game"))
 	end
 
 	-- section header --------------------------------------------------------
