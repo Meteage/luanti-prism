@@ -515,6 +515,9 @@ void Game::run()
 		//  + Sleep time until the wanted FPS are reached
 		draw_times.limit(device, &dtime);
 
+		if (m_screenshot_timer > 0.0f)
+			m_screenshot_timer -= dtime;
+
 		framemarker.start();
 
 		g_fontengine->handleReload();
@@ -706,6 +709,11 @@ bool Game::init(GameStartData &start_data)
 	if (start_data.address.empty()) {
 		if (!createServer(start_data))
 			return false;
+
+		// Save periodic clean screenshots for the main menu world cards
+		m_world_screenshot_path = start_data.world_spec.path
+				+ "/screenshot.png";
+		m_screenshot_timer = 4.0f;
 	}
 
 	return true;
@@ -3704,6 +3712,19 @@ void Game::drawScene(ProfilerGraph *graph, RunStats *stats)
 		this->driver->draw2DRectangle(color,
 					core::rect<s32>(0, 0, screensize.X, screensize.Y),
 					NULL);
+	}
+
+	// Save a clean thumbnail for the main menu world cards every ~20 seconds
+	if (!m_world_screenshot_path.empty() && m_screenshot_timer <= 0.0f &&
+			!m_is_paused && !isMenuActive()) {
+		video::IImage *img = driver->createScreenShot();
+		if (img) {
+			if (!driver->writeImageToFile(img, m_world_screenshot_path.c_str()))
+				warningstream << "Failed to save world thumbnail: "
+						<< m_world_screenshot_path << std::endl;
+			img->drop();
+		}
+		m_screenshot_timer = 20.0f;
 	}
 
 	// Must be called immediately before endScene() to capture the rendered frame

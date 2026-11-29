@@ -389,6 +389,10 @@ private:
 	// this happens in pause menu in singleplayer
 	bool m_is_paused = false;
 
+	// Periodic clean screenshot saved as <world>/screenshot.png for the main menu
+	std::string m_world_screenshot_path;
+	f32 m_screenshot_timer = 0.0f;
+
 	bool m_touch_simulate_aux1 = false;
 	bool isTouchShootlineUsed() const;
 #ifdef __ANDROID__

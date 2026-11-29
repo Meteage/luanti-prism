@@ -100,6 +100,17 @@ local function game_screenshot(game)
 	return defaulttexturedir .. "no_screenshot.png"
 end
 
+local function world_thumbnail(world, game)
+	if world and world.path then
+		for _, f in ipairs(core.get_dir_list(world.path, false)) do
+			if f == "screenshot.png" then
+				return world.path .. DIR_DELIM .. "screenshot.png"
+			end
+		end
+	end
+	return game_screenshot(game)
+end
+
 local function world_creative(world)
 	if not world then
 		return false
@@ -246,7 +257,7 @@ local function get_formspec(tabview, name, tabdata)
 			local cy = math.floor((i - 1) / cols) * (card_h + gap)
 			local selected = (i == index)
 			out[#out + 1] = ("image[%f,%f;%f,%f;%s]"):format(cx, cy, card_w,
-					thumb_h, core.formspec_escape(game_screenshot(game)))
+					thumb_h, core.formspec_escape(world_thumbnail(w, game)))
 			-- subtle per-card tint + mode badge
 			local tints = { "#d9a44110", "#4f7d3a10", "#5b7fa810", "#b4544a10" }
 			out[#out + 1] = ("box[%f,%f;%f,%f;%s]"):format(cx, cy, card_w, thumb_h,
