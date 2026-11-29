@@ -85,6 +85,10 @@ tasks.register("prepareAssets") {
 
 	doFirst {
 		logger.lifecycle('Preparing assets at {}', assetsFolder)
+		// Start from a clean directory: files removed from the source tree would
+		// otherwise stay in the APK forever.
+		delete assetsFolder
+		assetsFolder.mkdirs()
 	}
 	doLast {
 		copy {
