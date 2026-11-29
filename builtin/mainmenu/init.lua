@@ -79,7 +79,8 @@ end
 
 local function init_globals()
 	-- Permanent warning if on an unoptimized debug build
-	if core.is_debug_build() then
+	-- (hidden on touch devices: the main menu has no room for it)
+	if core.is_debug_build() and not TOUCH_UI then
 		local set_topleft_text = core.set_topleft_text
 		core.set_topleft_text = function(s)
 			s = (s or "") .. "\n"

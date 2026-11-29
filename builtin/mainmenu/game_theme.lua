@@ -69,7 +69,7 @@ function mm_game_theme.set_game(gamedetails)
 	mm_game_theme.gameid = gamedetails.id
 	mm_game_theme.set_music(gamedetails)
 
-	core.set_topleft_text(gamedetails.name)
+	core.set_topleft_text(TOUCH_UI and "" or gamedetails.name)
 
 	local have_bg = false
 	if VERTICAL_LAYOUT then
