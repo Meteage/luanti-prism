@@ -9,8 +9,13 @@ GAMEBAR_H = 1.25
 GAMEBAR_OFFSET_DESKTOP = 0.375
 GAMEBAR_OFFSET_TOUCH = 0.15
 
--- Vertical sidebar layout (desktop only for now)
-VERTICAL_LAYOUT = not core.settings:get_bool("touch_gui")
+-- Vertical sidebar layout (desktop and touch devices)
+TOUCH_UI = core.settings:get_bool("touch_gui")
+VERTICAL_LAYOUT = true
+-- On high-DPI touch screens the default font is huge compared to the
+-- 25x14.2 logical layout, so the text is scaled down to keep the same
+-- proportions as on the desktop.
+TOUCH_FONT_SCALE = 0.62
 SIDEBAR_W = 4.5
 CONTENT_X = 4.7
 CONTENT_Y = 0.35

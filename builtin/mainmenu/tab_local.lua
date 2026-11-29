@@ -139,7 +139,8 @@ local function get_formspec(tabview, name, tabdata)
 
 	-- Point the player to ContentDB when no games are found
 	if #pkgmgr.games == 0 then
-		local hypertext = "<global valign=middle halign=center size=18>" ..
+		local hint_size = math.max(8, math.floor(18 * (TOUCH_FONT_SCALE or 1)))
+		local hypertext = ("<global valign=middle halign=center size=%d>"):format(hint_size) ..
 				fgettext_ne("Luanti is a game-creation platform that allows you to play many different games.") .. "\n" ..
 				fgettext_ne("Luanti doesn't come with a game by default.") .. " " ..
 				fgettext_ne("You need to install a game before you can create a world.")
@@ -210,8 +211,9 @@ local function get_formspec(tabview, name, tabdata)
 		out[#out + 1] = ("image[0.5,%f;13.0,1.5;%s]"):format(
 				hero_y + 0.72, core.formspec_escape(header))
 	else
-		out[#out + 1] = ("hypertext[0.5,%f;14,1.3;;<style size=52>%s</style>]"):format(
+		out[#out + 1] = ("hypertext[0.5,%f;14,1.3;;<style size=%d>%s</style>]"):format(
 				hero_y + 0.78,
+				math.max(20, math.floor(52 * (TOUCH_FONT_SCALE or 1))),
 				core.hypertext_escape(game and (game.title or game.id) or "?"))
 	end
 	local meta = fgettext("$1 worlds", #list)

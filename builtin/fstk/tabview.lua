@@ -97,7 +97,6 @@ local function sidebar_formspec(self, plan)
 
 	-- grouped pages (about is rendered at the bottom instead)
 	local y = 1.65
-	local last_section = nil
 	local about_index
 	for i, tab in ipairs(self.tablist) do
 		if tab.name == "about" then
@@ -186,6 +185,17 @@ local function get_formspec(self)
 		out[#out + 1] = ("size[%f,%f,false]"):format(W, H)
 		out[#out + 1] = "anchor[0.5,0.5]"
 		out[#out + 1] = "bgcolor[;neither]"
+
+		-- High-DPI touch screens report a much bigger font, which overflows the
+		-- fixed 25x14.2 layout. Scale the text down to keep the proportions.
+		if TOUCH_UI and TOUCH_FONT_SCALE and TOUCH_FONT_SCALE ~= 1 then
+			local fs = ("*%s"):format(TOUCH_FONT_SCALE)
+			for _, el in ipairs({"label", "button", "button_exit", "checkbox",
+					"field", "pwdfield", "textlist", "hypertext", "vertlabel",
+					"tabheader"}) do
+				out[#out + 1] = ("style_type[%s;font_size=%s]"):format(el, fs)
+			end
+		end
 
 		-- dark scrim so text stays readable over the background
 		local scrim = mm_game_theme.has_image_bg and "#0a0c10b4" or "#0a0c1066"
