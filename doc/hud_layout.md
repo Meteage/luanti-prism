@@ -58,6 +58,17 @@ Size multiplier of the element. `1.0` is the current default size. It scales
 the hotbar slot size (including its padding), the statbar icon size, and the
 crosshair drawing size. The offset itself is not scaled by it.
 
+### `vertical`
+
+Only meaningful for `hotbar`. When `true` the slots are laid out in a column
+instead of a row (the default 9-slot bar becomes 1 slot wide and 9 slots tall).
+Useful for placing the bar along the left or right screen edge. Alignment and
+offset work the same way; `pos` then refers to the column, not the row.
+
+```json
+{"hotbar": {"pos": [1, 0.5], "align": [-1, 0], "vertical": true, "scale": 1.0}}
+```
+
 ## Defaults
 
 | key | `pos` | `align` | `offset` | `scale` |

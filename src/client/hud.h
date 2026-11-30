@@ -112,6 +112,8 @@ private:
 		v2f offset = v2f();
 		// Size multiplier of the element (1.0 = the engine default).
 		f32 scale = 1.0f;
+		// Only used by the hotbar: lay the slots out in a column instead of a row.
+		bool vertical = false;
 	};
 
 	bool calculateScreenPos(const v3s16 &camera_offset, HudElement *e, v2s32 *pos);

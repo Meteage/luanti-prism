@@ -255,6 +255,13 @@ void Hud::readLayoutSetting()
 				warningstream << "Hud: hud_layout." << name
 					<< ".scale must be a number" << std::endl;
 		}
+		if (value.isMember("vertical")) {
+			if (value["vertical"].isBool())
+				parsed.vertical = value["vertical"].asBool();
+			else
+				warningstream << "Hud: hud_layout." << name
+					<< ".vertical must be true or false" << std::endl;
+		}
 
 		layout = parsed;
 	};
@@ -959,11 +966,13 @@ void Hud::drawHotbar(const v2s32 &pos, const v2f &offset, u16 dir, const v2f &al
 	v2s32 hpos = pos;
 	v2f hoffset = offset;
 	v2f halign = align;
+	bool vertical = false;
 	if (m_layout_hotbar.enabled) {
 		hpos = v2s32(std::floor(m_layout_hotbar.pos.X * m_screensize.X + 0.5f),
 				std::floor(m_layout_hotbar.pos.Y * m_screensize.Y + 0.5f));
 		hoffset = m_layout_hotbar.offset;
 		halign = m_layout_hotbar.align;
+		vertical = m_layout_hotbar.vertical;
 	}
 
 	u16 playeritem = player->getWieldIndex();
@@ -971,6 +980,13 @@ void Hud::drawHotbar(const v2s32 &pos, const v2f &offset, u16 dir, const v2f &al
 
 	s32 hotbar_itemcount = player->getMaxHotbarItemcount();
 	s32 width = hotbar_itemcount * (m_hotbar_imagesize + m_padding * 2);
+
+	// A vertical hotbar is always a single column.
+	if (vertical) {
+		drawItems(hpos, screen_offset, hotbar_itemcount, halign, 0,
+			mainlist, playeritem + 1, HUD_DIR_TOP_BOTTOM, true);
+		return;
+	}
 
 	const v2u32 &window_size = RenderingEngine::getWindowSize();
 	if ((float) width / (float) window_size.X <=
