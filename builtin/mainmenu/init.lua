@@ -30,6 +30,7 @@ defaulttexturedir = core.get_texturepath_share() .. DIR_DELIM .. "base" ..
 dofile(basepath .. "common" .. DIR_DELIM .. "menu.lua")
 dofile(basepath .. "common" .. DIR_DELIM .. "filterlist.lua")
 dofile(basepath .. "fstk" .. DIR_DELIM .. "theme.lua")
+dofile(basepath .. "fstk" .. DIR_DELIM .. "layout.lua")
 dofile(basepath .. "fstk" .. DIR_DELIM .. "buttonbar.lua")
 dofile(basepath .. "fstk" .. DIR_DELIM .. "dialog.lua")
 dofile(basepath .. "fstk" .. DIR_DELIM .. "tabview.lua")

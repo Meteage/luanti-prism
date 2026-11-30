@@ -233,11 +233,19 @@ local function get_formspec(tabview, name, tabdata)
 	local sec_y = hero_y + hero_h + 0.35
 	out[#out + 1] = ("label[0,%f;%s]"):format(sec_y,
 			core.colorize(mm_theme.COLORS.text_dim, fgettext("Worlds")))
+	local actions = {}
 	if world then
-		text_link(out, CW - 6.6, sec_y, 1.5, "world_delete", fgettext("Delete"))
-		text_link(out, CW - 4.9, sec_y, 2.2, "world_configure", fgettext("Select Mods"))
+		actions[#actions + 1] = {type = "link", name = "world_delete",
+				label = fgettext("Delete"), width = 1.5}
+		actions[#actions + 1] = {type = "link", name = "world_configure",
+				label = fgettext("Select Mods"), width = 2.2}
 	end
-	text_link(out, CW - 2.5, sec_y, 2.5, "world_create", "＋ " .. fgettext("New World"))
+	actions[#actions + 1] = {type = "link", name = "world_create",
+			label = "＋ " .. fgettext("New World"), width = 2.5}
+	local action_pos = mm_layout.right_align(CW, sec_y, actions, {gap = 0.2})
+	for _, pos in ipairs(action_pos) do
+		text_link(out, pos.x, pos.y, pos.w, pos.name, pos.label)
+	end
 
 	-- world cards -----------------------------------------------------------
 	local cards_y = sec_y + 0.55
@@ -288,40 +296,62 @@ local function get_formspec(tabview, name, tabdata)
 	end
 
 	-- world options ---------------------------------------------------------
-	-- touch devices need wider spacing: the scaled-down font still renders
-	-- Chinese labels wide enough to collide at the desktop positions
+	-- Text width depends on the language, so the three checkboxes share the
+	-- widest column instead of using one hard-coded offset for every locale.
 	local touch = TOUCH_UI
-	local cb_dx = touch and 5.8 or 2.7
 	local opt_y = CH - (touch and 2.55 or 1.95)
 	if world then
+		local options = {}
 		if disabled["creative_mode"] == nil then
-			out[#out + 1] = ("checkbox[0,%f;cb_creative_mode;%s;%s]"):format(
-					opt_y, fgettext("Creative Mode"),
-					dump(core.settings:get_bool("creative_mode")))
+			options[#options + 1] = {type = "checkbox", name = "cb_creative_mode",
+					label = fgettext("Creative Mode"),
+					value = core.settings:get_bool("creative_mode")}
 		end
 		if disabled["enable_damage"] == nil then
-			out[#out + 1] = ("checkbox[%f,%f;cb_enable_damage;%s;%s]"):format(
-					cb_dx, opt_y, fgettext("Enable Damage"),
-					dump(core.settings:get_bool("enable_damage")))
+			options[#options + 1] = {type = "checkbox", name = "cb_enable_damage",
+					label = fgettext("Enable Damage"),
+					value = core.settings:get_bool("enable_damage")}
 		end
 		if disabled["enable_server"] == nil then
-			out[#out + 1] = ("checkbox[%f,%f;cb_server;%s;%s]"):format(
-					2 * cb_dx, opt_y, fgettext("Host Server"),
-					dump(core.settings:get_bool("enable_server")))
+			options[#options + 1] = {type = "checkbox", name = "cb_server",
+					label = fgettext("Host Server"),
+					value = core.settings:get_bool("enable_server")}
+		end
+		local pos = mm_layout.row(0, opt_y, options,
+				{equal = true, gap = 0.12})
+		for _, p in ipairs(pos) do
+			out[#out + 1] = ("checkbox[%f,%f;%s;%s;%s]"):format(
+					p.x, p.y, p.name, p.label, dump(p.value))
 		end
 	end
 
 	if core.settings:get_bool("enable_server") and disabled["enable_server"] == nil then
-		local fy = CH - 1.25
-		out[#out + 1] = ("field[0,%f;3.2,0.7;te_playername;%s;%s]"):format(
-				fy, fgettext("Name"), core.formspec_escape(current_name))
-		out[#out + 1] = ("pwdfield[3.4,%f;3.0,0.7;te_passwd;%s;]"):format(
-				fy, fgettext("Password"))
-		out[#out + 1] = ("field[6.6,%f;1.5,0.7;te_serverport;%s;%s]"):format(
-				fy, fgettext("Port"), core.formspec_escape(current_port))
-		out[#out + 1] = ("checkbox[8.4,%f;cb_server_announce;%s;%s]"):format(
-				fy + 0.2, fgettext("Announce Server"),
-				dump(core.settings:get_bool("server_announce")))
+		-- Keep the field row below the checkbox row on every screen size.
+		local fy = math.max(CH - 1.25,
+				opt_y + mm_layout.height("checkbox") + 0.25)
+		local fields = mm_layout.row(0, fy, {
+			{type = "field", name = "te_playername",
+					label = fgettext("Name"), width = 3.2, gap = 0.2},
+			{type = "pwdfield", name = "te_passwd",
+					label = fgettext("Password"), width = 3.0, gap = 0.2},
+			{type = "field", name = "te_serverport",
+					label = fgettext("Port"), width = 1.5, gap = 0.3},
+			{type = "checkbox", name = "cb_server_announce",
+					label = fgettext("Announce Server"), dy = 0.2,
+					value = core.settings:get_bool("server_announce")},
+		})
+		out[#out + 1] = ("field[%f,%f;%f,0.7;%s;%s;%s]"):format(
+				fields[1].x, fields[1].y, fields[1].w, fields[1].name,
+				fields[1].label, core.formspec_escape(current_name))
+		out[#out + 1] = ("pwdfield[%f,%f;%f,0.7;%s;%s]"):format(
+				fields[2].x, fields[2].y, fields[2].w, fields[2].name,
+				fields[2].label)
+		out[#out + 1] = ("field[%f,%f;%f,0.7;%s;%s;%s]"):format(
+				fields[3].x, fields[3].y, fields[3].w, fields[3].name,
+				fields[3].label, core.formspec_escape(current_port))
+		out[#out + 1] = ("checkbox[%f,%f;%s;%s;%s]"):format(
+				fields[4].x, fields[4].y, fields[4].name, fields[4].label,
+				dump(fields[4].value))
 	end
 
 	return table.concat(out)

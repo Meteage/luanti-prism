@@ -62,15 +62,28 @@ local function nav_caption(self, tab)
 	return caption
 end
 
-local function sidebar_row(out, x, w, y, name, label, icon, selected)
+local function sidebar_row(out, x, w, max_right, y, name, label, icon, selected)
 	local C = mm_theme.COLORS
 	local h = 0.72
+	local icon_size = mm_layout.height("icon")
+	local label_h = mm_layout.height("label")
+
+	-- icon slot + label, so translators can make the caption as long as the
+	-- language needs without hard-coded offsets.
+	local pos = mm_layout.row(x + 0.2, y, {
+		{type = "icon", width = icon_size, gap = 0.17,
+				dy = (h - icon_size) / 2},
+		{type = "label", label = label, dy = (h - label_h) / 2},
+	})
+	local icon_pos, label_pos = pos[1], pos[2]
+	label = mm_layout.fit_text(label, max_right - label_pos.x)
+
 	if selected then
 		out[#out + 1] = ("box[%f,%f;0.08,%f;%s]"):format(x, y, h, C.accent)
 	end
-	out[#out + 1] = ("image[%f,%f;0.38,0.38;%s]"):format(x + 0.2, y + 0.17,
-			mm_theme.tex(icon))
-	out[#out + 1] = ("label[%f,%f;%s]"):format(x + 0.75, y + 0.2,
+	out[#out + 1] = ("image[%f,%f;%f,%f;%s]"):format(icon_pos.x, icon_pos.y,
+			icon_size, icon_size, mm_theme.tex(icon))
+	out[#out + 1] = ("label[%f,%f;%s]"):format(label_pos.x, label_pos.y,
 			core.colorize(selected and C.text or C.text_dim, label))
 	-- transparent click target, drawn last so it sits on top
 	out[#out + 1] = ("style[%s;border=false;bgcolor=#00000000]"):format(name)
@@ -84,6 +97,7 @@ local function sidebar_formspec(self, plan)
 	local out = {}
 	local x = 0.35
 	local w = SW - 0.7
+	local max_right = SW - 0.15
 
 	-- brand
 	out[#out + 1] = ("image[0.4,0.42;0.62,0.62;%s]"):format(mm_theme.tex("logo.png"))
@@ -103,7 +117,7 @@ local function sidebar_formspec(self, plan)
 			about_index = i
 		else
 
-			sidebar_row(out, x, w, y, "tabselect_" .. i,
+			sidebar_row(out, x, w, max_right, y, "tabselect_" .. i,
 					nav_caption(self, tab),
 					tab.nav_icon or NAV_ICONS[tab.name] or "ui_nav_info.png",
 					i == self.last_tab_index)
@@ -115,12 +129,12 @@ local function sidebar_formspec(self, plan)
 	local by = H - 1.95
 	out[#out + 1] = ("box[0.3,%f;%f,0.04;%s]"):format(by - 0.3, SW - 0.6, C.edge_light)
 	if about_index then
-		sidebar_row(out, x, w, by, "tabselect_" .. about_index,
+		sidebar_row(out, x, w, max_right, by, "tabselect_" .. about_index,
 				nav_caption(self, self.tablist[about_index]),
 				NAV_ICONS.about, about_index == self.last_tab_index)
 	end
 	if self.end_button then
-		sidebar_row(out, x, w, by + 0.82, self.end_button.name,
+		sidebar_row(out, x, w, max_right, by + 0.82, self.end_button.name,
 				self.end_button.label, "settings_btn.png", false)
 	end
 	return table.concat(out)
