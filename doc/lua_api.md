@@ -6731,6 +6731,25 @@ Utilities
   version entirely. To check for the presence of engine features, test
   whether the functions exported by the wanted features exist. For example:
   `if core.check_for_falling then ... end`.
+* `core.get_text_width(text, [font_size])`: returns the width of `text` in
+  pixels, measured with the engine's GUI font.
+    * `font_size`: optional font size (same unit as the `font_size` setting).
+      Defaults to the formspec default font size.
+    * The measurement includes the current DPI and `gui_scaling`, so it is the
+      width actually rendered by formspec.
+    * Returns `0` when no GUI/font engine is available (for example on a
+      dedicated server).
+* `core.get_formspec_unit_size(canvas_w, canvas_h)`: returns the size in
+  pixels of one legacy (non-`real_coordinates`) formspec coordinate unit for a
+  formspec with `size[canvas_w,canvas_h]`.
+    * The horizontal unit is returned; in legacy coordinates the vertical unit
+      is slightly larger (`15/13` instead of `5/4` of the inventory image
+      size).
+    * Returns `0` when no GUI/window is available (for example on a dedicated
+      server).
+    * This is an approximation: it assumes the default formspec padding
+      (`0.05`) and does not support `real_coordinates`. It is intended for
+      laying out the main menu and similar `size[W,H]` formspecs.
 * `core.sha1(data, [raw])`: returns the sha1 hash of data
     * `data`: string of data to hash
     * `raw`: return raw bytes instead of hex digits, default: false

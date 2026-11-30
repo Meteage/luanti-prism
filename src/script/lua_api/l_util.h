@@ -136,6 +136,12 @@ private:
 	// strip_escapes(str)
 	static int l_strip_escapes(lua_State *L);
 
+	// get_text_width(text[, font_size])
+	static int l_get_text_width(lua_State *L);
+
+	// get_formspec_unit_size(canvas_w, canvas_h)
+	static int l_get_formspec_unit_size(lua_State *L);
+
 public:
 	static void Initialize(lua_State *L, int top);
 	static void InitializeAsync(lua_State *L, int top);

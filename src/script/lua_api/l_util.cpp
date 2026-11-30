@@ -29,7 +29,13 @@
 #include "player.h"
 #include "daynightratio.h"
 #include "constants.h"
+#include <algorithm>
 #include <cstdio>
+
+#if IS_CLIENT_BUILD
+#include "client/fontengine.h"
+#include "client/renderingengine.h"
+#endif
 
 // only available in zstd 1.3.5+
 #ifndef ZSTD_CLEVEL_DEFAULT
@@ -744,6 +750,89 @@ int ModApiUtil::l_strip_escapes(lua_State *L)
 	return 1;
 }
 
+// get_text_width(text[, font_size])
+// Returns the width in pixels of `text` using the default GUI font, or the
+// given font size.  Returns 0 when no GUI/font engine is available (e.g. a
+// dedicated server).
+int ModApiUtil::l_get_text_width(lua_State *L)
+{
+	NO_MAP_LOCK_REQUIRED;
+
+	std::string text = readParam<std::string>(L, 1);
+
+#if IS_CLIENT_BUILD
+	if (g_fontengine) {
+		unsigned int font_size = FONT_SIZE_UNSPECIFIED;
+		if (!lua_isnoneornil(L, 2))
+			font_size = (unsigned int)std::max(1, readParam<int>(L, 2));
+		lua_pushnumber(L, g_fontengine->getTextWidth(text, font_size));
+		return 1;
+	}
+#endif
+
+	lua_pushnumber(L, 0);
+	return 1;
+}
+
+// get_formspec_unit_size(canvas_w, canvas_h)
+// Returns the size in pixels of one coordinate unit of a legacy (non-
+// real_coordinates) formspec whose size[] is canvas_w x canvas_h.
+//
+// This reproduces the essential part of
+// GUIFormSpecMenu::calculateImgsize()/getImgsize():
+//     imgsize = min(prefer_imgsize, fit_x, fit_y)
+// and then converts the inventory image size into the horizontal formspec
+// spacing (spacing.X = imgsize * 5/4).
+//
+// It is an approximation: it assumes the default formspec padding (0.05) and
+// does not handle real_coordinates formspecs.  That is sufficient for the main
+// menu's size[25,14.2] layout.  Returns 0 when no GUI/window is available.
+int ModApiUtil::l_get_formspec_unit_size(lua_State *L)
+{
+	NO_MAP_LOCK_REQUIRED;
+
+	double canvas_w = readParam<double>(L, 1);
+	double canvas_h = readParam<double>(L, 2);
+
+#if IS_CLIENT_BUILD
+	if (g_fontengine && canvas_w > 0 && canvas_h > 0) {
+		v2u32 window = RenderingEngine::getWindowSize();
+		if (window.X > 0 && window.Y > 0) {
+			const double screen_dpi = RenderingEngine::getDisplayDensity() * 96.0;
+			const double gui_scaling = g_settings->getFloat("gui_scaling", 0.5f, 42.0f);
+
+			// GUIFormSpecMenu uses v2f32(0.05, 0.05) by default.
+			const double padding = 0.05;
+			const double padded_w = window.X * (1.0 - padding * 2.0);
+			const double padded_h = window.Y * (1.0 - padding * 2.0);
+			const double min_dim = std::min(padded_w, padded_h);
+
+			const double fixed_imgsize = 0.5555 * screen_dpi * gui_scaling;
+			double prefer_imgsize = std::max(min_dim / 15.0 * gui_scaling,
+					fixed_imgsize);
+
+			// The maximum size that still fits the requested canvas.  These
+			// magic numbers match calculateImgsize().
+			const double fitx_imgsize = padded_w /
+					((5.0 / 4.0) * (0.5 + canvas_w));
+			const double fity_imgsize = padded_h /
+					((15.0 / 13.0) * (0.85 + canvas_h));
+
+			double imgsize = std::min(prefer_imgsize,
+					std::min(fitx_imgsize, fity_imgsize));
+			if (imgsize > 0) {
+				// spacing.X = imgsize * 5/4, see regenerateGui().
+				lua_pushnumber(L, imgsize * 5.0 / 4.0);
+				return 1;
+			}
+		}
+	}
+#endif
+
+	lua_pushnumber(L, 0);
+	return 1;
+}
+
 void ModApiUtil::Initialize(lua_State *L, int top)
 {
 	API_FCT(log);
@@ -799,6 +888,9 @@ void ModApiUtil::Initialize(lua_State *L, int top)
 	API_FCT(is_valid_player_name);
 	API_FCT(strip_escapes);
 
+	API_FCT(get_text_width);
+	API_FCT(get_formspec_unit_size);
+
 	LuaSettings::create(L, g_settings, g_settings_path);
 	lua_setfield(L, top, "settings");
 }
@@ -834,6 +926,9 @@ void ModApiUtil::InitializeClient(lua_State *L, int top)
 	API_FCT(urlencode);
 	API_FCT(strip_escapes);
 
+	API_FCT(get_text_width);
+	API_FCT(get_formspec_unit_size);
+
 	LuaSettings::create(L, g_settings, g_settings_path);
 	lua_setfield(L, top, "settings");
 }
@@ -867,6 +962,9 @@ void ModApiUtil::InitializeSSCSM(lua_State *L, int top)
 	API_FCT(set_last_run_mod);
 
 	API_FCT(urlencode);
+
+	API_FCT(get_text_width);
+	API_FCT(get_formspec_unit_size);
 }
 
 void ModApiUtil::InitializeAsync(lua_State *L, int top)

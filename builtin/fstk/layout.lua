@@ -3,23 +3,26 @@
 --
 -- Lightweight layout helpers for the formspec main menu.
 --
--- formspec has no layout engine and Lua cannot measure fonts, so this module
--- only *estimates* text width and returns coordinates.  It never produces
+-- This module returns coordinates and measures text.  It never produces
 -- formspec strings.  All values are in formspec design units (the same units
 -- used by size[] / container[]).
 --
--- The estimates are deliberately generous ("wide rather than narrow"): a
--- checkbox must never overlap the next one when a translation is longer than
--- the English source string.
+-- On engines with core.get_text_width()/core.get_formspec_unit_size() the
+-- width comes from the real font engine.  Older engines (or a headless build
+-- where the API returns 0) fall back to a deliberately generous heuristic
+-- ("wide rather than narrow") so translated labels never overlap.
 
 mm_layout = {}
 
--- Logical size of the vertical main-menu layout (see fstk/tabview.lua).
-mm_layout.DESIGN_W = 25.0
-mm_layout.DESIGN_H = 14.2
+-- Logical size of the vertical main-menu layout (see fstk/tabview.lua,
+-- plan.W / plan.H).  Kept in sync manually.
+local CANVAS_W = 25.0
+local CANVAS_H = 14.2
+mm_layout.DESIGN_W = CANVAS_W
+mm_layout.DESIGN_H = CANVAS_H
 
 -- Fallback: 1 design unit in pixels at a 1400x900 window.  Only used when
--- core.get_window_info() is unavailable.
+-- core.get_window_info() and the measurement API are unavailable.
 local FALLBACK_UNIT_PX = 49.4
 
 -- Per-character widths in em.  These are heuristics, not font metrics.
@@ -221,13 +224,18 @@ local function em_unit()
 	return font_px() / up
 end
 
+-- Forward declaration; defined in the text measurement section below.
+local measured_unit_px
+
 -- Exposed for debugging / tests.
 function mm_layout.metrics()
 	local info = window_info()
+	local measured = measured_unit_px()
 	return {
 		font_px = font_px(info),
-		unit_px = unit_px(info),
+		unit_px = measured or unit_px(info),
 		em = em_unit(),
+		measured = measured ~= nil,
 	}
 end
 
@@ -240,7 +248,40 @@ local function strip_color(text)
 	return (text:gsub("#%x%x%x%x%x%x%x%x", ""):gsub("#%x%x%x%x%x%x", ""))
 end
 
---- Estimate the rendered width of a label in formspec design units.
+-- The engine's real size of one formspec unit, or nil when the API is not
+-- available / returns 0 (older engine or a headless build).
+measured_unit_px = function()
+	if not (core and core.get_formspec_unit_size) then
+		return nil
+	end
+	local ok, value = pcall(core.get_formspec_unit_size, CANVAS_W, CANVAS_H)
+	if ok and type(value) == "number" and value > 0 then
+		return value
+	end
+	return nil
+end
+
+-- Font size (in the same unit as the "font_size" setting) that tabview.lua
+-- actually renders with.  It injects style_type[...;font_size=*TOUCH_FONT_SCALE]
+-- on touch devices, and the engine evaluates a relative size as
+-- floor(factor * default_font_size) (see StyleSpec::getFont()).
+local function style_font_size()
+	return math.max(1, math.floor(setting_number("font_size", 16) * font_scale()))
+end
+
+-- Width in physical pixels reported by the engine, or nil when unavailable.
+local function measured_text_width(text)
+	if not (core and core.get_text_width) then
+		return nil
+	end
+	local ok, value = pcall(core.get_text_width, text, style_font_size())
+	if ok and type(value) == "number" and value > 0 then
+		return value
+	end
+	return nil
+end
+
+--- Measure the rendered width of a label in formspec design units.
 function mm_layout.text_width(text)
 	if text == nil then
 		return 0
@@ -250,6 +291,20 @@ function mm_layout.text_width(text)
 		return 0
 	end
 
+	-- Real font metrics: both the measured width and the unit size are in
+	-- physical pixels, so their ratio is already in design units.  Neither
+	-- value needs a TOUCH_FONT_SCALE correction here: the font size passed to
+	-- get_text_width() is already the factor tabview.lua applies to the text,
+	-- and get_formspec_unit_size() uses the real DPI/window.
+	local upx = measured_unit_px()
+	if upx then
+		local px = measured_text_width(text)
+		if px then
+			return px / upx
+		end
+	end
+
+	-- Fallback heuristic for engines without the measurement API.
 	local em = 0
 	local i = 1
 	while i <= #text do
@@ -280,24 +335,36 @@ function mm_layout.fit_text(text, max_width)
 		return ""
 	end
 
-	local em = em_unit()
-	local used = 0
-	local out = {}
+	-- Collect UTF-8 character boundaries, then binary-search the longest
+	-- prefix that still fits with the ellipsis.  This uses text_width() for
+	-- every candidate, so it also works with real font metrics.
+	local offsets = {1}
 	local i = 1
 	while i <= #text do
-		local cp, next_i = utf8_next(text, i)
-		if not cp then
+		local _, next_i = utf8_next(text, i)
+		if not next_i or next_i <= i then
 			break
 		end
-		local width = char_em(cp) * em
-		if used + width + ellipsis_width > max_width then
-			break
-		end
-		out[#out + 1] = text:sub(i, next_i - 1)
-		used = used + width
+		offsets[#offsets + 1] = next_i
 		i = next_i
 	end
-	return table.concat(out) .. ellipsis
+
+	local lo, hi = 1, #offsets - 1
+	local best = 0
+	while lo <= hi do
+		local mid = math.floor((lo + hi) / 2)
+		local prefix = text:sub(1, offsets[mid + 1] - 1)
+		if mm_layout.text_width(prefix) + ellipsis_width <= max_width then
+			best = mid
+			lo = mid + 1
+		else
+			hi = mid - 1
+		end
+	end
+	if best == 0 then
+		return ellipsis
+	end
+	return text:sub(1, offsets[best + 1] - 1) .. ellipsis
 end
 
 --------------------------------------------------------------------------------
