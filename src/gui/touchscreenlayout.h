@@ -76,6 +76,11 @@ struct ButtonMeta {
 	// Together, position and offset define the position of the button's center.
 	v2f offset;
 
+	// Optional per-button texture override, e.g. "my_jump.png".
+	// Resolved through the texture source (texture packs win), falling back to
+	// textures/base/pack. Empty means the default from button_image_names.
+	std::string texture;
+
 	// Returns the button's effective center position in pixels.
 	v2s32 getPos(v2u32 screensize, s32 button_size) const;
 	// Sets the button's effective center position in pixels.
@@ -99,6 +104,13 @@ struct ButtonLayout {
 	static ButtonLayout loadFromSettings();
 
 	static video::ITexture *getTexture(touch_gui_button_id btn, ISimpleTextureSource *tsrc);
+
+	// Returns the texture name to use for this button: the per-button override
+	// from the layout if present, otherwise the built-in default.
+	std::string getTextureName(touch_gui_button_id btn) const;
+	// Like getTexture(), but honours the per-button texture override.
+	video::ITexture *getButtonTexture(touch_gui_button_id btn,
+			ISimpleTextureSource *tsrc) const;
 
 	ButtonMap layout;
 

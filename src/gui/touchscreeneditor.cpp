@@ -100,7 +100,7 @@ void GUITouchscreenLayout::regenerateGUIImagesRegular(v2u32 screensize)
 					img->getRelativePosition().UpperLeftCorner, rect.getSize()));
 		} else {
 			img = grab_gui_element<IGUIImage>(Environment->addImage(rect, this, -1));
-			img->setImage(ButtonLayout::getTexture(btn, m_tsrc));
+			img->setImage(m_layout.getButtonTexture(btn, m_tsrc));
 			img->setScaleImage(true);
 		}
 

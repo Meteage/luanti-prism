@@ -209,6 +209,16 @@ ButtonLayout ButtonLayout::postProcessLoaded(const ButtonMap &data)
 		else
 			layout.preserved_disallowed.emplace(id, meta);
 	}
+
+	// Required buttons have to exist, otherwise the touch controls crash later
+	// (e.g. a hand-written "touch_layout" that omits the overflow button).
+	// Fall back to the default position for them.
+	for (const auto &[id, meta] : default_data) {
+		if (isButtonRequired(id) && layout.layout.count(id) == 0 &&
+				layout.preserved_disallowed.count(id) == 0)
+			layout.layout.emplace(id, meta);
+	}
+
 	return layout;
 }
 
@@ -244,13 +254,38 @@ video::ITexture *ButtonLayout::getTexture(touch_gui_button_id btn, ISimpleTextur
 	return tex;
 }
 
+std::string ButtonLayout::getTextureName(touch_gui_button_id btn) const
+{
+	auto it = layout.find(btn);
+	if (it != layout.end() && !it->second.texture.empty())
+		return it->second.texture;
+	return button_image_names[btn];
+}
+
+video::ITexture *ButtonLayout::getButtonTexture(touch_gui_button_id btn,
+		ISimpleTextureSource *tsrc) const
+{
+	const std::string name = getTextureName(btn);
+	video::ITexture *tex = tsrc->getTexture(name);
+	if (!tex) {
+		// necessary in the mainmenu
+		tex = tsrc->getTexture(porting::path_share + "/textures/base/pack/" + name);
+	}
+	if (!tex) {
+		warningstream << "Touchscreen button texture not found: " << name
+				<< ", using the default instead." << std::endl;
+		tex = getTexture(btn, tsrc);
+	}
+	return tex;
+}
+
 core::recti ButtonLayout::getRect(touch_gui_button_id btn,
 		v2u32 screensize, s32 button_size, ISimpleTextureSource *tsrc)
 {
 	const ButtonMeta &meta = layout.at(btn);
 	v2s32 pos = meta.getPos(screensize, button_size);
 
-	v2u32 orig_size = getTexture(btn, tsrc)->getOriginalSize();
+	v2u32 orig_size = getButtonTexture(btn, tsrc)->getOriginalSize();
 	v2s32 size((button_size * orig_size.X) / orig_size.Y, button_size);
 
 	return core::recti(pos - size / 2, core::dimension2di(size));
@@ -280,6 +315,8 @@ void ButtonLayout::serializeJson(std::ostream &os) const
 			button["position_y"] = meta.position.Y;
 			button["offset_x"] = meta.offset.X;
 			button["offset_y"] = meta.offset.Y;
+			if (!meta.texture.empty())
+				button["texture"] = meta.texture;
 
 			root["layout"][button_names[id]] = button;
 		}
@@ -335,6 +372,10 @@ ButtonLayout::ButtonMap ButtonLayout::deserializeJson(std::istream &is)
 			throw Json::RuntimeError("invalid type for offset_x or offset_y in button metadata");
 		meta.offset.X = value["offset_x"].asFloat();
 		meta.offset.Y = value["offset_y"].asFloat();
+
+		// optional, added later than version 1: per-button texture override
+		if (value["texture"].isString())
+			meta.texture = value["texture"].asString();
 
 		data.emplace(id, meta);
 	}
