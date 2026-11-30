@@ -9,6 +9,8 @@
 namespace gui
 {
 
+class IGUIFont;
+
 //! GUI Check box interface.
 /** \par This element can create the following events of type EGUI_EVENT_TYPE:
 \li EGET_CHECKBOX_CHANGED
@@ -39,6 +41,9 @@ public:
 	//! Checks if border drawing is enabled
 	/** \return true if border drawing is enabled, false otherwise */
 	virtual bool isDrawBorderEnabled() const = 0;
+
+	//! Sets an override font for the label, or nullptr for the skin font.
+	virtual void setOverrideFont(IGUIFont *font) = 0;
 };
 
 } // end namespace gui

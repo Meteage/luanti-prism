@@ -35,6 +35,9 @@ public:
 	/** \return true if border drawing is enabled, false otherwise */
 	bool isDrawBorderEnabled() const override;
 
+	//! Sets an override font for the label, or nullptr for the skin font.
+	void setOverrideFont(IGUIFont *font) override;
+
 	//! called if an event happened.
 	bool OnEvent(const SEvent &event) override;
 
@@ -47,6 +50,7 @@ private:
 	bool Checked;
 	bool Border;
 	bool Background;
+	IGUIFont *OverrideFont = nullptr;
 };
 
 } // end namespace gui

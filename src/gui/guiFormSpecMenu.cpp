@@ -665,6 +665,10 @@ void GUIFormSpecMenu::parseCheckbox(parserData *data, const std::string &element
 
 	e->setNotClipped(style.getBool(StyleSpec::NOCLIP, false));
 
+	// Honour font_size / font from style[] and style_type[] like the other
+	// elements do, otherwise checkbox labels ignore the global text scaling.
+	e->setOverrideFont(style.getFont());
+
 	if (!style.getBool(StyleSpec::EDITABLE, true)) {
 		e->setEnabled(false);
 	} else if (spec.fname == m_focused_element) {

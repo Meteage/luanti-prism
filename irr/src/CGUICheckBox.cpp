@@ -142,7 +142,7 @@ void CGUICheckBox::draw()
 			checkRect = frameRect;
 			checkRect.UpperLeftCorner.X += height + 5;
 
-			IGUIFont *font = skin->getFont();
+			IGUIFont *font = OverrideFont ? OverrideFont : skin->getFont();
 			if (font) {
 				font->draw(Text.c_str(), checkRect,
 						skin->getColor(isEnabled() ? EGDC_BUTTON_TEXT : EGDC_GRAY_TEXT), false, true, &AbsoluteClippingRect);
@@ -156,6 +156,11 @@ void CGUICheckBox::draw()
 void CGUICheckBox::setChecked(bool checked)
 {
 	Checked = checked;
+}
+
+void CGUICheckBox::setOverrideFont(IGUIFont *font)
+{
+	OverrideFont = font;
 }
 
 //! returns if box is checked
