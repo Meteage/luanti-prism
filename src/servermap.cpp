@@ -676,21 +676,14 @@ void ServerMap::endSave()
 	m_db.dbase->endSave();
 }
 
-bool ServerMap::saveBlock(MapBlock *block)
+namespace {
+// Serialize (and compress) a block into a buffer. Shared by the locked and the
+// unlocked save paths.
+void serializeMapBlock(MapBlock *block, int compression_level,
+		my_ostringstream &oss)
 {
-	// FIXME: serialization happens under mutex
-	MutexAutoLock dblock(m_db.mutex);
-	return saveBlock(block, m_db.dbase, m_map_compression_level);
-}
-
-bool ServerMap::saveBlock(MapBlock *block, MapDatabase *db, int compression_level)
-{
-	v3s16 p3d = block->getPos();
-
 	// Format used for writing
 	const u8 version = SER_FMT_VER_HIGHEST_WRITE;
-
-	my_ostringstream oss;
 
 	/*
 		[0] u8 serialization version
@@ -698,6 +691,37 @@ bool ServerMap::saveBlock(MapBlock *block, MapDatabase *db, int compression_leve
 	*/
 	oss.write((char*) &version, 1);
 	block->serialize(oss, version, true, compression_level);
+}
+} // namespace
+
+bool ServerMap::saveBlock(MapBlock *block)
+{
+	// Serialization and compression are the expensive part of a save. Keep them
+	// outside the database lock so that emerge threads can keep loading blocks
+	// while we are compressing.
+	const v3s16 p3d = block->getPos();
+
+	my_ostringstream oss;
+	serializeMapBlock(block, m_map_compression_level, oss);
+
+	bool ret;
+	{
+		MutexAutoLock dblock(m_db.mutex);
+		ret = m_db.dbase->saveBlock(p3d, oss.view());
+	}
+	if (ret) {
+		// We just wrote it to the disk so clear modified flag
+		block->resetModified();
+	}
+	return ret;
+}
+
+bool ServerMap::saveBlock(MapBlock *block, MapDatabase *db, int compression_level)
+{
+	const v3s16 p3d = block->getPos();
+
+	my_ostringstream oss;
+	serializeMapBlock(block, compression_level, oss);
 
 	bool ret = db->saveBlock(p3d, oss.view());
 	if (ret) {

@@ -144,6 +144,20 @@ void Database_SQLite3::openDatabase()
 		"Failed to set SQLite3 synchronous mode");
 	SQLOK(sqlite3_exec(m_database, "PRAGMA foreign_keys = ON", NULL, NULL, NULL),
 		"Failed to enable SQLite3 foreign key support");
+
+	// WAL mode: commits only append to the -wal file instead of rewriting the
+	// main database, which makes the periodic map saves much cheaper and lets
+	// readers (emerge threads) run while a write transaction is open.
+	// Not fatal: filesystems without shared memory support keep the default.
+	char *errmsg = nullptr;
+	int ret = sqlite3_exec(m_database, "PRAGMA journal_mode = WAL",
+			NULL, NULL, &errmsg);
+	if (ret != SQLITE_OK) {
+		if (errmsg)
+			sqlite3_free(errmsg);
+		infostream << "Database_SQLite3: could not enable WAL mode for "
+				<< m_dbname << ", using the default journal" << std::endl;
+	}
 }
 
 void Database_SQLite3::verifyDatabase()

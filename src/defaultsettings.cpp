@@ -489,7 +489,11 @@ void set_default_settings()
 	settings->setDefault("chat_message_max_size", "500");
 	settings->setDefault("chat_message_limit_per_10sec", "8.0");
 	settings->setDefault("chat_message_limit_trigger_kick", "50");
-	settings->setDefault("sqlite_synchronous", "2");
+	// SQLite is used with WAL (see Database_SQLite3), where NORMAL only skips
+	// fsync on commit: a crash may lose the last transactions but cannot
+	// corrupt the database. This keeps the periodic map saves from stalling
+	// on storage flushes. Set to 2 for full durability.
+	settings->setDefault("sqlite_synchronous", "1");
 	settings->setDefault("map_compression_level_disk", "-1");
 	settings->setDefault("map_compression_level_net", "-1");
 	settings->setDefault("full_block_send_enable_min_time_from_building", "2.0");
