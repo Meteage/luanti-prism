@@ -56,6 +56,7 @@ public:
 	Hud(Client *client, LocalPlayer *player,
 			Inventory *inventory);
 	void readScalingSetting();
+	void readLayoutSetting();
 	~Hud();
 
 	enum BlockBoundsMode toggleBlockBounds();
@@ -99,10 +100,26 @@ public:
 	void drawLuaElements(const v3s16 &camera_offset, bool only_unhidable);
 
 private:
+	// Optional client-side layout for the HUD elements that the engine draws
+	// itself. See doc/hud_layout.md for the JSON format.
+	struct BuiltinHudLayout {
+		bool enabled = false;
+		v2f pos = v2f(0.5f, 0.5f);
+		// Same convention as the "alignment" field of hud_add:
+		// -1 = element ends at pos, 0 = centered on pos, 1 = starts at pos.
+		v2f align = v2f(0.0f, 0.0f);
+		// Pixel offset applied after hud_scaling * display density.
+		v2f offset = v2f();
+		// Size multiplier of the element (1.0 = the engine default).
+		f32 scale = 1.0f;
+	};
+
 	bool calculateScreenPos(const v3s16 &camera_offset, HudElement *e, v2s32 *pos);
 	void drawStatbar(v2s32 pos, u16 corner, u16 drawdir,
 			const std::string &texture, const std::string& bgtexture,
 			s32 count, s32 maxcount, v2s32 offset, v2f size = v2f());
+
+	void updateHotbarImageSize();
 
 	void drawItems(v2s32 screen_pos, v2s32 screen_offset, s32 itemcount, v2f alignment,
 			s32 inv_offset, InventoryList *mainlist, u16 selectitem,
@@ -127,9 +144,15 @@ private:
 	v3s16 m_camera_offset;
 	v2u32 m_screensize;
 	v2s32 m_displaycenter;
-	s32 m_hotbar_imagesize; // Takes hud_scaling into account, updated by resizeHotbar()
-	s32 m_padding; // Takes hud_scaling into account, updated by resizeHotbar()
+	s32 m_hotbar_base_imagesize; // Unscaled icon size, updated by resizeHotbar()
+	s32 m_hotbar_imagesize; // Takes hud_scaling and the layout scale into account
+	s32 m_padding; // Takes hud_scaling and the layout scale into account
 	video::SColor hbar_colors[4];
+
+	BuiltinHudLayout m_layout_hotbar;
+	BuiltinHudLayout m_layout_healthbar;
+	BuiltinHudLayout m_layout_breathbar;
+	BuiltinHudLayout m_layout_crosshair;
 
 	std::vector<aabb3f> m_selection_boxes;
 	std::vector<aabb3f> m_halo_boxes;

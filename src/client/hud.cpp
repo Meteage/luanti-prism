@@ -7,6 +7,7 @@
 #include "hud.h"
 #include <string>
 #include <iostream>
+#include <sstream>
 #include <cmath>
 #include "settings.h"
 #include "util/numeric.h"
@@ -28,6 +29,7 @@
 #include "gui/drawItemStack.h"
 #include <ICameraSceneNode.h>
 #include <IMesh.h>
+#include <json/json.h>
 
 #define OBJECT_CROSSHAIR_LINE_SIZE 8
 #define CROSSHAIR_LINE_SIZE 10
@@ -35,6 +37,22 @@
 static void setting_changed_callback(const std::string &name, void *data)
 {
 	static_cast<Hud*>(data)->readScalingSetting();
+}
+
+static void layout_changed_callback(const std::string &name, void *data)
+{
+	static_cast<Hud*>(data)->readLayoutSetting();
+}
+
+// Reads a JSON array of two numbers such as [0.5, 1].
+static bool read_json_vec2(const Json::Value &value, v2f *out)
+{
+	if (!value.isArray() || value.size() != 2 ||
+			!value[0].isNumeric() || !value[1].isNumeric())
+		return false;
+	out->X = value[0].asFloat();
+	out->Y = value[1].asFloat();
+	return true;
 }
 
 Hud::Hud(Client *client, LocalPlayer *player,
@@ -46,9 +64,11 @@ Hud::Hud(Client *client, LocalPlayer *player,
 	this->inventory   = inventory;
 
 	readScalingSetting();
+	readLayoutSetting();
 	g_settings->registerChangedCallback("dpi_change_notifier", setting_changed_callback, this);
 	g_settings->registerChangedCallback("display_density_factor", setting_changed_callback, this);
 	g_settings->registerChangedCallback("hud_scaling", setting_changed_callback, this);
+	g_settings->registerChangedCallback("hud_layout", layout_changed_callback, this);
 
 	for (auto &hbar_color : hbar_colors)
 		hbar_color = video::SColor(255, 255, 255, 255);
@@ -139,10 +159,112 @@ void Hud::readScalingSetting()
 {
 	m_hud_scaling      = g_settings->getFloat("hud_scaling", 0.5f, 20.0f);
 	m_scale_factor     = m_hud_scaling * RenderingEngine::getDisplayDensity();
-	m_hotbar_imagesize = std::floor(HOTBAR_IMAGE_SIZE *
+	m_hotbar_base_imagesize = std::floor(HOTBAR_IMAGE_SIZE *
 		RenderingEngine::getDisplayDensity() + 0.5f);
-	m_hotbar_imagesize *= m_hud_scaling;
+	m_hotbar_base_imagesize *= m_hud_scaling;
+	updateHotbarImageSize();
+}
+
+void Hud::updateHotbarImageSize()
+{
+	f32 scale = m_layout_hotbar.enabled ? m_layout_hotbar.scale : 1.0f;
+	m_hotbar_imagesize = std::round(m_hotbar_base_imagesize * scale);
 	m_padding = m_hotbar_imagesize / 12;
+}
+
+void Hud::readLayoutSetting()
+{
+	// Defaults for fields omitted from a configured entry. They describe the
+	// current engine behaviour; a fully empty setting disables all overrides.
+	m_layout_hotbar = BuiltinHudLayout();
+	m_layout_hotbar.pos = v2f(0.5f, 1.0f);
+	m_layout_hotbar.align = v2f(0.0f, -1.0f);
+	m_layout_hotbar.offset = v2f(0.0f, -4.0f);
+
+	m_layout_healthbar = BuiltinHudLayout();
+	m_layout_healthbar.pos = v2f(0.5f, 1.0f);
+	m_layout_healthbar.align = v2f(1.0f, 1.0f);
+	m_layout_healthbar.offset = v2f(-265.0f, -88.0f);
+
+	m_layout_breathbar = BuiltinHudLayout();
+	m_layout_breathbar.pos = v2f(0.5f, 1.0f);
+	m_layout_breathbar.align = v2f(1.0f, 1.0f);
+	m_layout_breathbar.offset = v2f(25.0f, -88.0f);
+
+	m_layout_crosshair = BuiltinHudLayout();
+	m_layout_crosshair.pos = v2f(0.5f, 0.5f);
+
+	const std::string str = g_settings->get("hud_layout");
+	if (str.empty()) {
+		updateHotbarImageSize();
+		return;
+	}
+
+	Json::Value root;
+	try {
+		std::istringstream iss(str);
+		iss >> root;
+		if (!root.isObject())
+			throw Json::RuntimeError("root is not an object");
+	} catch (const Json::Exception &e) {
+		warningstream << "Hud: Could not parse hud_layout: "
+			<< e.what() << std::endl;
+		updateHotbarImageSize();
+		return;
+	}
+
+	auto parse_entry = [&] (const char *name, BuiltinHudLayout &layout) {
+		if (!root.isMember(name))
+			return;
+		const Json::Value &value = root[name];
+		if (!value.isObject()) {
+			warningstream << "Hud: hud_layout." << name
+				<< " is not an object, ignoring" << std::endl;
+			return;
+		}
+
+		BuiltinHudLayout parsed = layout;
+		parsed.enabled = true;
+		v2f vec;
+
+		if (value.isMember("pos")) {
+			if (read_json_vec2(value["pos"], &vec))
+				parsed.pos = vec;
+			else
+				warningstream << "Hud: hud_layout." << name
+					<< ".pos must be [x, y]" << std::endl;
+		}
+		if (value.isMember("align")) {
+			if (read_json_vec2(value["align"], &vec))
+				parsed.align = vec;
+			else
+				warningstream << "Hud: hud_layout." << name
+					<< ".align must be [x, y]" << std::endl;
+		}
+		if (value.isMember("offset")) {
+			if (read_json_vec2(value["offset"], &vec))
+				parsed.offset = vec;
+			else
+				warningstream << "Hud: hud_layout." << name
+					<< ".offset must be [x, y]" << std::endl;
+		}
+		if (value.isMember("scale")) {
+			if (value["scale"].isNumeric())
+				parsed.scale = rangelim(value["scale"].asFloat(), 0.05f, 10.0f);
+			else
+				warningstream << "Hud: hud_layout." << name
+					<< ".scale must be a number" << std::endl;
+		}
+
+		layout = parsed;
+	};
+
+	parse_entry("hotbar", m_layout_hotbar);
+	parse_entry("healthbar", m_layout_healthbar);
+	parse_entry("breathbar", m_layout_breathbar);
+	parse_entry("crosshair", m_layout_crosshair);
+
+	updateHotbarImageSize();
 }
 
 Hud::~Hud()
@@ -688,6 +810,38 @@ void Hud::drawStatbar(v2s32 pos, u16 corner, u16 drawdir,
 		offset.Y *= m_scale_factor;
 	}
 
+	// The engine's own health and breath bars can be repositioned/rescaled
+	// through hud_layout. They are recognized by the texture name used by the
+	// built-in HUD in builtin/game/hud.lua ("heart.png" / "bubble.png"); skins
+	// that rename the image usually keep that word.
+	const BuiltinHudLayout *layout = nullptr;
+	if (texture.find("heart") != std::string::npos)
+		layout = &m_layout_healthbar;
+	else if (texture.find("bubble") != std::string::npos)
+		layout = &m_layout_breathbar;
+
+	if (layout && layout->enabled) {
+		dstd.Width  = std::round(dstd.Width * layout->scale);
+		dstd.Height = std::round(dstd.Height * layout->scale);
+
+		// Reserve the full bar length so that the bar does not shift around
+		// when the current value changes.
+		s32 icons = (maxcount + 1) / 2;
+		v2s32 elemsize;
+		if (drawdir == HUD_DIR_TOP_BOTTOM || drawdir == HUD_DIR_BOTTOM_TOP)
+			elemsize = v2s32(dstd.Width, dstd.Height * icons);
+		else
+			elemsize = v2s32(dstd.Width * icons, dstd.Height);
+
+		pos = v2s32(std::floor(layout->pos.X * m_screensize.X + 0.5f),
+				std::floor(layout->pos.Y * m_screensize.Y + 0.5f));
+		pos += v2s32(std::round((layout->align.X - 1.0f) * elemsize.X / 2.0f),
+				std::round((layout->align.Y - 1.0f) * elemsize.Y / 2.0f));
+		offset = v2s32(layout->offset.X * m_scale_factor,
+				layout->offset.Y * m_scale_factor);
+		corner = HUD_CORNER_UPPER;
+	}
+
 	v2s32 p = pos;
 	if (corner & HUD_CORNER_LOWER)
 		p -= dstd.Height;
@@ -801,8 +955,19 @@ void Hud::drawHotbar(const v2s32 &pos, const v2f &offset, u16 dir, const v2f &al
 		return;
 	}
 
+	// The built-in hotbar can be repositioned/rescaled through hud_layout.
+	v2s32 hpos = pos;
+	v2f hoffset = offset;
+	v2f halign = align;
+	if (m_layout_hotbar.enabled) {
+		hpos = v2s32(std::floor(m_layout_hotbar.pos.X * m_screensize.X + 0.5f),
+				std::floor(m_layout_hotbar.pos.Y * m_screensize.Y + 0.5f));
+		hoffset = m_layout_hotbar.offset;
+		halign = m_layout_hotbar.align;
+	}
+
 	u16 playeritem = player->getWieldIndex();
-	v2s32 screen_offset(offset.X, offset.Y);
+	v2s32 screen_offset(hoffset.X, hoffset.Y);
 
 	s32 hotbar_itemcount = player->getMaxHotbarItemcount();
 	s32 width = hotbar_itemcount * (m_hotbar_imagesize + m_padding * 2);
@@ -810,14 +975,14 @@ void Hud::drawHotbar(const v2s32 &pos, const v2f &offset, u16 dir, const v2f &al
 	const v2u32 &window_size = RenderingEngine::getWindowSize();
 	if ((float) width / (float) window_size.X <=
 			g_settings->getFloat("hud_hotbar_max_width")) {
-		drawItems(pos, screen_offset, hotbar_itemcount, align, 0,
+		drawItems(hpos, screen_offset, hotbar_itemcount, halign, 0,
 			mainlist, playeritem + 1, dir, true);
 	} else {
-		v2s32 upper_pos = pos - v2s32(0, m_hotbar_imagesize + m_padding);
+		v2s32 upper_pos = hpos - v2s32(0, m_hotbar_imagesize + m_padding);
 
-		drawItems(upper_pos, screen_offset, hotbar_itemcount / 2, align, 0,
+		drawItems(upper_pos, screen_offset, hotbar_itemcount / 2, halign, 0,
 			mainlist, playeritem + 1, dir, true);
-		drawItems(pos, screen_offset, hotbar_itemcount, align,
+		drawItems(hpos, screen_offset, hotbar_itemcount, halign,
 			hotbar_itemcount / 2, mainlist, playeritem + 1, dir, true);
 	}
 }
@@ -825,15 +990,33 @@ void Hud::drawHotbar(const v2s32 &pos, const v2f &offset, u16 dir, const v2f &al
 
 void Hud::drawCrosshair()
 {
-	auto draw_image_crosshair = [this] (video::ITexture *tex) {
+	// The layout puts the crosshair's *center* at pos (align 0,0). Alignment
+	// and offset follow the same rules as the other built-in HUD elements.
+	auto crosshair_center = [this] (const core::dimension2di &elemsize) -> v2s32 {
+		if (!m_layout_crosshair.enabled)
+			return m_displaycenter;
+		v2s32 c(std::floor(m_layout_crosshair.pos.X * m_screensize.X + 0.5f),
+				std::floor(m_layout_crosshair.pos.Y * m_screensize.Y + 0.5f));
+		c.X += (m_layout_crosshair.align.X - 1.0f) * elemsize.Width / 2.0f;
+		c.Y += (m_layout_crosshair.align.Y - 1.0f) * elemsize.Height / 2.0f;
+		c.X += m_layout_crosshair.offset.X * m_scale_factor;
+		c.Y += m_layout_crosshair.offset.Y * m_scale_factor;
+		return c;
+	};
+
+	auto draw_image_crosshair = [this, &crosshair_center] (video::ITexture *tex) {
 		core::dimension2di orig_size(tex->getOriginalSize());
 		// Integer scaling to avoid artifacts, floor instead of round since too
 		// small looks better than too large in this case.
-		core::dimension2di scaled_size = orig_size * std::max(std::floor(m_scale_factor), 1.0f);
+		f32 scale = std::max(std::floor(m_scale_factor), 1.0f);
+		if (m_layout_crosshair.enabled)
+			scale *= m_layout_crosshair.scale;
+		core::dimension2di scaled_size = orig_size * scale;
 
 		core::rect<s32> src_rect(orig_size);
-		core::position2d pos(m_displaycenter.X - scaled_size.Width / 2,
-				m_displaycenter.Y - scaled_size.Height / 2);
+		v2s32 center = crosshair_center(scaled_size);
+		core::position2d pos(center.X - scaled_size.Width / 2,
+				center.Y - scaled_size.Height / 2);
 		core::rect<s32> dest_rect(pos, scaled_size);
 
 		video::SColor colors[] = { crosshair_argb, crosshair_argb,
@@ -843,19 +1026,27 @@ void Hud::drawCrosshair()
 				nullptr, colors, true);
 	};
 
+	auto crosshair_line_size = [this] (s32 base) {
+		f32 scale = m_scale_factor;
+		if (m_layout_crosshair.enabled)
+			scale *= m_layout_crosshair.scale;
+		return core::round32(base * scale);
+	};
+
 	if (pointing_at_object) {
 		if (use_object_crosshair_image) {
 			draw_image_crosshair(tsrc->getTexture("object_crosshair.png"));
 		} else {
-			s32 line_size = core::round32(OBJECT_CROSSHAIR_LINE_SIZE * m_scale_factor);
+			s32 line_size = crosshair_line_size(OBJECT_CROSSHAIR_LINE_SIZE);
+			v2s32 center = crosshair_center(v2s32(line_size * 2, line_size * 2));
 
 			driver->draw2DLine(
-					m_displaycenter - v2s32(line_size, line_size),
-					m_displaycenter + v2s32(line_size, line_size),
+					center - v2s32(line_size, line_size),
+					center + v2s32(line_size, line_size),
 					crosshair_argb);
 			driver->draw2DLine(
-					m_displaycenter + v2s32(line_size, -line_size),
-					m_displaycenter + v2s32(-line_size, line_size),
+					center + v2s32(line_size, -line_size),
+					center + v2s32(-line_size, line_size),
 					crosshair_argb);
 		}
 
@@ -865,12 +1056,13 @@ void Hud::drawCrosshair()
 	if (use_crosshair_image) {
 		draw_image_crosshair(tsrc->getTexture("crosshair.png"));
 	} else {
-		s32 line_size = core::round32(CROSSHAIR_LINE_SIZE * m_scale_factor);
+		s32 line_size = crosshair_line_size(CROSSHAIR_LINE_SIZE);
+		v2s32 center = crosshair_center(v2s32(line_size * 2, line_size * 2));
 
-		driver->draw2DLine(m_displaycenter - v2s32(line_size, 0),
-				m_displaycenter + v2s32(line_size, 0), crosshair_argb);
-		driver->draw2DLine(m_displaycenter - v2s32(0, line_size),
-				m_displaycenter + v2s32(0, line_size), crosshair_argb);
+		driver->draw2DLine(center - v2s32(line_size, 0),
+				center + v2s32(line_size, 0), crosshair_argb);
+		driver->draw2DLine(center - v2s32(0, line_size),
+				center + v2s32(0, line_size), crosshair_argb);
 	}
 }
 
@@ -1042,10 +1234,10 @@ void Hud::resizeHotbar() {
 	const v2u32 &window_size = RenderingEngine::getWindowSize();
 
 	if (m_screensize != window_size) {
-		m_hotbar_imagesize = floor(HOTBAR_IMAGE_SIZE *
+		m_hotbar_base_imagesize = floor(HOTBAR_IMAGE_SIZE *
 			RenderingEngine::getDisplayDensity() + 0.5);
-		m_hotbar_imagesize *= m_hud_scaling;
-		m_padding = m_hotbar_imagesize / 12;
+		m_hotbar_base_imagesize *= m_hud_scaling;
+		updateHotbarImageSize();
 		m_screensize = window_size;
 		m_displaycenter = v2s32(m_screensize.X/2,m_screensize.Y/2);
 	}
