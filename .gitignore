@@ -142,3 +142,5 @@ lib/irrlichtmt
 
 # Generated mod storage database
 client/mod_storage.sqlite
+*.sqlite-wal
+*.sqlite-shm
