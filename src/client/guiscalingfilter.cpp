@@ -7,6 +7,7 @@
 #include "porting.h"
 #include "settings.h"
 #include "util/numeric.h"
+#include <atomic>
 #include <cstdio>
 #include "client/renderingengine.h"
 #include <IImage.h>
@@ -25,12 +26,55 @@ static std::map<io::path, video::IImage *> g_imgCache;
  */
 static std::map<io::path, video::ITexture *> g_txrCache;
 
+/* Cached value of the "gui_scaling_filter" setting.  This is read on every
+ * scaled draw (up to nine times per 9-sliced element), so doing a settings
+ * lookup each time is measurable.  A callback keeps the copy up to date.
+ * std::atomic because settings (and thus callbacks) may be touched from a
+ * different thread than the one rendering.
+ */
+static std::atomic<bool> g_guiScalingFilterEnabled{false};
+/* The Settings object the callback was registered on.  Normally this is the
+ * global settings object for the whole process, but tracking it means a
+ * replacement object is picked up correctly.
+ */
+static Settings *g_guiScalingFilterSettings = nullptr;
+
+static void guiScalingFilterSettingChanged(const std::string &, void *data)
+{
+	const auto *settings = static_cast<const Settings *>(data);
+	g_guiScalingFilterEnabled.store(settings->getBool("gui_scaling_filter"),
+			std::memory_order_relaxed);
+}
+
+/* Read the cached setting, initializing the cache and the change callback on
+ * first use.  Must only be called after g_settings has been set up; until
+ * then it just reports the filter as disabled.
+ */
+static inline bool guiScalingFilterEnabled()
+{
+	if (g_guiScalingFilterSettings != g_settings) {
+		if (!g_settings) {
+			// Settings was torn down; allow re-registration if it comes back.
+			g_guiScalingFilterSettings = nullptr;
+			return false;
+		}
+		// Initial value, then keep it in sync with runtime changes.
+		g_guiScalingFilterEnabled.store(
+				g_settings->getBool("gui_scaling_filter"),
+				std::memory_order_relaxed);
+		g_settings->registerChangedCallback("gui_scaling_filter",
+				guiScalingFilterSettingChanged, g_settings);
+		g_guiScalingFilterSettings = g_settings;
+	}
+	return g_guiScalingFilterEnabled.load(std::memory_order_relaxed);
+}
+
 /* Manually insert an image into the cache, useful to avoid texture-to-image
  * conversion whenever we can intercept it.
  */
 void guiScalingCache(const io::path &key, video::IVideoDriver *driver, video::IImage *value)
 {
-	if (!g_settings->getBool("gui_scaling_filter"))
+	if (!guiScalingFilterEnabled())
 		return;
 
 	if (g_imgCache.find(key) != g_imgCache.end())
@@ -45,6 +89,14 @@ void guiScalingCache(const io::path &key, video::IVideoDriver *driver, video::II
 // Manually clear the cache, e.g. when switching to different worlds.
 void guiScalingCacheClear()
 {
+	// Re-read the setting as well: a value contributed by a settings layer
+	// that our callback doesn't cover (e.g. a game.conf override) can change
+	// when switching worlds/games.
+	if (g_settings)
+		g_guiScalingFilterEnabled.store(
+				g_settings->getBool("gui_scaling_filter"),
+				std::memory_order_relaxed);
+
 	for (auto &it : g_imgCache) {
 		if (it.second)
 			it.second->drop();
@@ -68,7 +120,7 @@ video::ITexture *guiScalingResizeCached(video::IVideoDriver *driver,
 	if (src == NULL)
 		return src;
 
-	if (!g_settings->getBool("gui_scaling_filter"))
+	if (!guiScalingFilterEnabled())
 		return src;
 
 	// Calculate scaled texture name.
@@ -80,14 +132,28 @@ video::ITexture *guiScalingResizeCached(video::IVideoDriver *driver,
 		srcrect.getHeight(),
 		destrect.getWidth(),
 		destrect.getHeight());
-	io::path origname = src->getName().getPath();
-	io::path scalename = origname + "@guiScalingFilter:" + rectstr;
+
+	// `origname` refers to the texture's own stored name: no per-call copy.
+	const io::path &origname = src->getName().getPath();
+
+	// Build the lookup key in a reused buffer.  The key format must stay
+	// identical: "<texture path>@guiScalingFilter:<sx>:<sy>:<w>:<h>:<dw>:<dh>".
+	// The buffer only allocates while growing, so cache hits don't allocate.
+	static io::path keybuf;
+	keybuf.clear(false);
+	keybuf.reserve(origname.size() + 64);
+	keybuf.append(origname);
+	keybuf.append("@guiScalingFilter:");
+	keybuf.append(rectstr);
 
 	// Search for existing scaled texture.
-	auto it_txr = g_txrCache.find(scalename);
+	auto it_txr = g_txrCache.find(keybuf);
 	video::ITexture *scaled = (it_txr != g_txrCache.end()) ? it_txr->second : nullptr;
 	if (scaled)
 		return scaled;
+
+	// Miss: take an owning copy of the key for the caches and the new texture.
+	io::path scalename = keybuf;
 
 	// Try to find the texture converted to an image in the cache.
 	// If the image was not found, try to extract it from the texture.
