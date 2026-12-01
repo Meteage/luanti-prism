@@ -5,7 +5,7 @@ project.ext.set("versionMinor", 19)     // Version Minor
 project.ext.set("versionPatch", 0)      // Version Patch
 // ^ keep in sync with cmake
 
-project.ext.set("versionBuild", 8)      // Version Build
+project.ext.set("versionBuild", 9)      // Version Build
 // ^ fourth version number to allow releasing Android-only fixes and beta versions
 
 buildscript {
