@@ -350,6 +350,14 @@ bool GUITouchscreenLayout::OnEvent(const SEvent& event)
 			m_last_mouse_pos = mouse_pos;
 
 			IGUIElement *el = Environment->getRootGUIElement()->getElementFromPoint(mouse_pos);
+
+			// Clicks on the editor's own buttons must not clear the selection,
+			// otherwise the resize/remove handlers would act on "nothing".
+			if (el == m_gui_add_btn.get() || el == m_gui_reset_btn.get() ||
+					el == m_gui_done_btn.get() || el == m_gui_remove_btn.get() ||
+					el == m_gui_smaller_btn.get() || el == m_gui_bigger_btn.get())
+				return true;
+
 			// Clicking on nothing deselects.
 			m_selected_btn = touch_gui_button_id_END;
 			for (const auto &[btn, gui_image] : m_gui_images) {
