@@ -23,6 +23,7 @@
 #include "client/renderingengine.h"
 
 #include <queue>
+#include <unordered_set>
 
 namespace {
 	// data structure that groups block meshes by material
@@ -137,6 +138,35 @@ void CachedMeshBuffer::drop()
 	buf.clear();
 }
 
+// Erase one cache entry and all reverse-index references to it.
+// Returns an iterator following the erased entry.
+static CachedMeshBuffers::iterator eraseCachedMeshBuffer(
+		CachedMeshBuffers &buffers, CachedMeshBuffersIndex &index,
+		CachedMeshBuffers::iterator it)
+{
+	const std::string &key = it->first;
+	assert(key.size() % sizeof(void *) == 0);
+
+	// the key is a sorted list of the source buffers this entry was built from
+	for (size_t off = 0; off < key.size(); off += sizeof(void *)) {
+		const scene::IMeshBuffer *buf;
+		// no alignment guarantee so *(void**)&key[off] is not allowed!
+		memcpy(&buf, &key[off], sizeof(buf));
+
+		auto iit = index.find(buf);
+		if (iit == index.end())
+			continue; // stale reference, nothing to clean up
+
+		auto &keys = iit->second;
+		keys.erase(std::remove(keys.begin(), keys.end(), &it->first), keys.end());
+		if (keys.empty())
+			index.erase(iit);
+	}
+
+	it->second.drop();
+	return buffers.erase(it);
+}
+
 /*
 	ClientMap
 */
@@ -215,6 +245,7 @@ ClientMap::~ClientMap()
 
 	for (auto &it : m_dynamic_buffers)
 		it.second.drop();
+	m_dynamic_buffers_index.clear();
 }
 
 bool ClientMap::useLoopsCuller() const
@@ -266,6 +297,7 @@ void ClientMap::updateCamera(v3f pos, v3f dir, f32 fov, v3s16 offset, video::SCo
 		for (auto &it : m_dynamic_buffers)
 			it.second.drop();
 		m_dynamic_buffers.clear();
+		m_dynamic_buffers_index.clear();
 	}
 }
 
@@ -895,12 +927,14 @@ namespace {
  * @param dst draw order
  * @param get_world_pos returns translation for a buffer
  * @param dynamic_buffers cache structure for merged buffers
+ * @param dynamic_buffers_index reverse index for the merged buffer cache
  * @return number of buffers that were merged
  */
 template <typename F>
 static u32 transformBuffersToDrawOrder(
 	const MeshBufListMaps::MeshBufList &src, DrawDescriptorList &draw_order,
-		F get_world_pos, CachedMeshBuffers &dynamic_buffers)
+		F get_world_pos, CachedMeshBuffers &dynamic_buffers,
+		CachedMeshBuffersIndex &dynamic_buffers_index)
 {
 	/**
 	 * This is a tradeoff between time spent merging buffers and time spent
@@ -973,7 +1007,8 @@ static u32 transformBuffersToDrawOrder(
 	} else if (!key.empty()) {
 		buffer_transform_stats.increment(false);
 		// merge and save to cache
-		auto &put_buffers = dynamic_buffers[key];
+		auto it_new = dynamic_buffers.emplace(key, CachedMeshBuffer()).first;
+		auto &put_buffers = it_new->second;
 		scene::SMeshBuffer *tmp = nullptr;
 		const auto &finish_buf = [&] () {
 			if (tmp) {
@@ -1013,6 +1048,10 @@ static u32 transformBuffersToDrawOrder(
 		}
 		finish_buf();
 		assert(!put_buffers.buf.empty());
+
+		// register the new entry in the reverse index
+		for (auto &it : to_merge)
+			dynamic_buffers_index[it.second].push_back(&it_new->first);
 	}
 
 	// first call needs to set the material
@@ -1125,7 +1164,8 @@ void ClientMap::renderMap(video::IVideoDriver* driver, s32 pass)
 	for (auto &map : grouped_buffers.maps) {
 		for (auto &list : map) {
 			merged_count += transformBuffersToDrawOrder(
-				list.second, draw_order, get_block_wpos, m_dynamic_buffers);
+				list.second, draw_order, get_block_wpos, m_dynamic_buffers,
+				m_dynamic_buffers_index);
 		}
 	}
 
@@ -1193,8 +1233,8 @@ void ClientMap::renderMap(video::IVideoDriver* driver, s32 pass)
 			// prune aggressively since every new/changed block or camera
 			// rotation can have big effects
 			if (++it->second.age > 1) {
-				it->second.drop();
-				it = m_dynamic_buffers.erase(it);
+				it = eraseCachedMeshBuffer(m_dynamic_buffers,
+						m_dynamic_buffers_index, it);
 			} else {
 				cached_count += it->second.buf.size();
 				it++;
@@ -1224,42 +1264,24 @@ void ClientMap::invalidateMapBlockMesh(MapBlockMesh *mesh)
 	MeshBufListMaps tmp;
 	tmp.addFromBlock(v3s16(), mesh, getSceneManager()->getVideoDriver());
 
-	std::vector<void*> to_delete;
-	void *maxp = 0;
+	// look up which cache entries were built from any of these buffers
+	std::unordered_set<const std::string *> entries;
 	for (auto &it : tmp.maps) {
 		for (auto &it2 : it) {
 			for (auto &it3 : it2.second) {
-				void *const p = it3.second; // explicit downcast
-				to_delete.push_back(p);
-				maxp = std::max(maxp, p);
+				auto iit = m_dynamic_buffers_index.find(it3.second);
+				if (iit == m_dynamic_buffers_index.end())
+					continue;
+				for (const auto *key : iit->second)
+					entries.insert(key);
 			}
 		}
 	}
-	if (to_delete.empty())
-		return;
 
-	// we know which buffers were used to produce a merged buffer
-	// so go through the cache and drop any entries that match
-	const auto &match_any = [&] (const std::string &key) {
-		assert(key.size() % sizeof(void*) == 0);
-		void *v;
-		for (size_t off = 0; off < key.size(); off += sizeof(void*)) {
-			// no alignment guarantee so *(void**)&key[off] is not allowed!
-			memcpy(&v, &key[off], sizeof(void*));
-			if (v > maxp) // early exit, since it's sorted
-				break;
-			if (CONTAINS(to_delete, v))
-				return true;
-		}
-		return false;
-	};
-	for (auto it = m_dynamic_buffers.begin(); it != m_dynamic_buffers.end(); ) {
-		if (match_any(it->first)) {
-			it->second.drop();
-			it = m_dynamic_buffers.erase(it);
-		} else {
-			it++;
-		}
+	for (const auto *key : entries) {
+		auto it = m_dynamic_buffers.find(*key);
+		if (it != m_dynamic_buffers.end())
+			eraseCachedMeshBuffer(m_dynamic_buffers, m_dynamic_buffers_index, it);
 	}
 }
 
@@ -1522,7 +1544,8 @@ void ClientMap::renderMapShadows(video::IVideoDriver *driver,
 	for (auto &map : grouped_buffers.maps) {
 		for (auto &list : map) {
 			transformBuffersToDrawOrder(
-				list.second, draw_order, get_block_wpos, m_dynamic_buffers);
+				list.second, draw_order, get_block_wpos, m_dynamic_buffers,
+				m_dynamic_buffers_index);
 		}
 	}
 

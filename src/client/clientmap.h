@@ -46,6 +46,13 @@ struct CachedMeshBuffer {
 
 using CachedMeshBuffers = std::unordered_map<std::string, CachedMeshBuffer>;
 
+// Reverse index for CachedMeshBuffers: maps each source mesh buffer to the
+// cache entries (identified by their key) that were built from it. Pointers to
+// keys are stable because unordered_map does not invalidate references on
+// rehash; every cache erase path must also clean up the index.
+using CachedMeshBuffersIndex = std::unordered_map<const scene::IMeshBuffer *,
+		std::vector<const std::string *>>;
+
 using ModifyMaterialCallback = std::function<void(video::SMaterial& /* material */, bool /* is_foliage */)>;
 
 /*
@@ -181,6 +188,7 @@ private:
 	std::map<v3s16, MapBlock*> m_drawlist_shadow;
 	bool m_needs_update_drawlist;
 	CachedMeshBuffers m_dynamic_buffers;
+	CachedMeshBuffersIndex m_dynamic_buffers_index;
 
 	bool m_cache_trilinear_filter;
 	bool m_cache_bilinear_filter;
