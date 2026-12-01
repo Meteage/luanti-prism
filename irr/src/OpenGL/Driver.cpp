@@ -276,6 +276,7 @@ bool COpenGL3DriverBase::genericDriverInit(const core::dimension2d<u32> &screenS
 
 	initQuadsIndices();
 	initMaxJointTransforms();
+	initVertexArrayObjects();
 
 	// reset cache handler
 	delete CacheHandler;
@@ -511,6 +512,114 @@ bool COpenGL3DriverBase::uploadHardwareBuffer(OGLBufferObject &vbo,
 	return (!TEST_GL_ERROR(this));
 }
 
+bool COpenGL3DriverBase::initVertexArrayObjects()
+{
+	VAOGen = nullptr;
+	VAOBind = nullptr;
+	VAODelete = nullptr;
+
+	if (Version.Spec == OpenGLSpec::ES && Version.Major < 3) {
+		// GLES 2 only offers VAOs through GL_OES_vertex_array_object, whose
+		// entry points have an OES suffix that our GL loader does not fetch.
+		if (ContextManager && queryExtension("GL_OES_vertex_array_object")) {
+			VAOGen = reinterpret_cast<FnGenVertexArrays>(
+					ContextManager->getProcAddress("glGenVertexArraysOES"));
+			VAOBind = reinterpret_cast<FnBindVertexArray>(
+					ContextManager->getProcAddress("glBindVertexArrayOES"));
+			VAODelete = reinterpret_cast<FnDeleteVertexArrays>(
+					ContextManager->getProcAddress("glDeleteVertexArraysOES"));
+		}
+	} else {
+		// Desktop GL3+ and GLES3+ have core VAO entry points.
+		VAOGen = GL.GenVertexArrays;
+		VAOBind = GL.BindVertexArray;
+		VAODelete = GL.DeleteVertexArrays;
+	}
+
+	if (!VAOGen || !VAOBind || !VAODelete) {
+		// No VAO support: keep the per-draw attribute setup in beginDraw().
+		VAOGen = nullptr;
+		VAOBind = nullptr;
+		VAODelete = nullptr;
+		return false;
+	}
+
+	return true;
+}
+
+void COpenGL3DriverBase::deleteVertexArray(SHWBufferLink_opengl *link)
+{
+	if (!link || !link->Vao || !VAOBind || !VAODelete)
+		return;
+
+	// Deleting a bound VAO is legal, but unbind first to leave the default
+	// vertex array active for the other (non-VAO) draw paths.
+	VAOBind(0);
+	VAODelete(1, &link->Vao);
+
+	link->Vao = 0;
+	link->VaoVbo = 0;
+	link->VaoWeights = 0;
+	link->VaoVertexType = nullptr;
+}
+
+bool COpenGL3DriverBase::prepareVertexArray(SHWBufferLink_opengl *link,
+		const VertexType &vertexType, SHWBufferLink_opengl *weights)
+{
+	if (!link || !link->Vbo.exists() || !VAOGen || !VAOBind || !VAODelete)
+		return false;
+	// A weight buffer without a VBO means its upload failed; let the regular
+	// (non-VAO) path deal with it as before.
+	if (weights && !weights->Vbo.exists())
+		return false;
+
+	const GLuint vboName = link->Vbo.getName();
+	const GLuint weightsName = weights ? weights->Vbo.getName() : 0;
+
+	// Reuse the cached VAO as long as it refers to the same buffers and layout.
+	if (link->Vao && link->VaoVbo == vboName && link->VaoWeights == weightsName &&
+			link->VaoVertexType == &vertexType)
+		return true;
+
+	// The VBO was re-created, the skinning layout changed or the VAO was
+	// invalidated: drop the old one and capture the layout again.
+	deleteVertexArray(link);
+
+	GLuint vao = 0;
+	VAOGen(1, &vao);
+	if (!vao)
+		return false;
+
+	VAOBind(vao);
+
+	// The vertex buffer must be bound while the attribute pointers are set up,
+	// otherwise the offsets would be resolved against client memory.
+	GL.BindBuffer(GL_ARRAY_BUFFER, vboName);
+	beginDraw(vertexType, 0);
+
+	if (weightsName) {
+		// Skinning attributes live in a separate VBO; bind it while the VAO is
+		// bound so that its layout is captured as well.
+		GL.BindBuffer(GL_ARRAY_BUFFER, weightsName);
+		const GLsizei stride = sizeof(scene::WeightBuffer::VertexWeights);
+		GL.VertexAttribPointer(EVA_WEIGHTS, 4, GL_FLOAT, GL_FALSE, stride,
+				reinterpret_cast<void *>(offsetof(scene::WeightBuffer::VertexWeights, weights)));
+		GL.EnableVertexAttribArray(EVA_WEIGHTS);
+		GL.VertexAttribIPointer(EVA_JOINT_IDS, 4, GL_UNSIGNED_SHORT, stride,
+				reinterpret_cast<void *>(offsetof(scene::WeightBuffer::VertexWeights, joint_ids)));
+		GL.EnableVertexAttribArray(EVA_JOINT_IDS);
+	}
+
+	VAOBind(0);
+	GL.BindBuffer(GL_ARRAY_BUFFER, 0);
+
+	link->Vao = vao;
+	link->VaoVbo = vboName;
+	link->VaoWeights = weightsName;
+	link->VaoVertexType = &vertexType;
+	return true;
+}
+
 bool COpenGL3DriverBase::_updateHardwareBuffer(SHWBufferLink_opengl *HWBuffer)
 {
 	if (!HWBuffer)
@@ -521,8 +630,16 @@ bool COpenGL3DriverBase::_updateHardwareBuffer(SHWBufferLink_opengl *HWBuffer)
 	const u32 vertexSize = buf->getElementSize();
 	const size_t bufferSize = vertexSize * buf->getCount();
 
-	return uploadHardwareBuffer(HWBuffer->Vbo, buf->getData(),
+	const GLuint oldVboName = HWBuffer->Vbo.getName();
+	const bool success = uploadHardwareBuffer(HWBuffer->Vbo, buf->getData(),
 		bufferSize, buf->MappingHint);
+
+	// If the GL buffer was destroyed and re-created (or created for the first time),
+	// a cached VAO would still point at the old object name, so drop it.
+	if (HWBuffer->Vbo.getName() != oldVboName)
+		deleteVertexArray(HWBuffer);
+
+	return success;
 }
 
 bool COpenGL3DriverBase::updateHardwareBuffer(SHWBufferLink *HWBuffer)
@@ -565,6 +682,20 @@ void COpenGL3DriverBase::deleteHardwareBuffer(SHWBufferLink *HWBuffer)
 		return;
 
 	auto *b = static_cast<SHWBufferLink_opengl *>(HWBuffer);
+	deleteVertexArray(b);
+
+	// Cached VAOs of skinned vertex buffers reference the weight VBO directly,
+	// so they have to be dropped before its GL object is gone (names may be reused).
+	if (b->Buffer && b->Buffer->getBufferType() == scene::HWBuffer::Type::WEIGHT &&
+			b->Vbo.getName()) {
+		const GLuint vboName = b->Vbo.getName();
+		for (auto *other : HWBufferList) {
+			auto *link = static_cast<SHWBufferLink_opengl *>(other);
+			if (link != b && link->VaoWeights == vboName)
+				deleteVertexArray(link);
+		}
+	}
+
 	b->Vbo.destroy();
 
 	CNullDriver::deleteHardwareBuffer(HWBuffer);
@@ -589,6 +720,36 @@ void COpenGL3DriverBase::drawBuffers(const scene::IVertexBuffer *vb,
 	auto *hwidx = static_cast<SHWBufferLink_opengl *>(getBufferLink(ib));
 	updateHardwareBuffer(hwvert);
 	updateHardwareBuffer(hwidx);
+
+	// Fast path: reuse a per-vertex-buffer VAO that captures the attribute layout.
+	// The attributes then only need to be set up when the VBO or layout changes,
+	// instead of on every draw. Falls through to the per-draw setup below if VAOs
+	// are unavailable (e.g. GLES2 without GL_OES_vertex_array_object).
+	if (hwvert && hwvert->Vbo.exists() && VAOBind &&
+			prepareVertexArray(hwvert, getVertexTypeDescription(vb->getType()), hw_weights)) {
+		VAOBind(hwvert->Vao);
+
+		// The element array binding is part of the VAO state, so select the
+		// index buffer here (or explicitly none for client-side indices).
+		const void *indexList = ib->getData();
+		if (hwidx && hwidx->Vbo.exists()) {
+			GL.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, hwidx->Vbo.getName());
+			indexList = nullptr;
+		} else {
+			GL.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+		}
+
+		// Keep using the regular draw entry point (validation, statistics and
+		// render states), but skip its per-draw attribute setup.
+		DrawingWithVAO = true;
+		drawVertexPrimitiveList(nullptr, vb->getCount(), indexList,
+			PrimitiveCount, vb->getType(), PrimitiveType, ib->getType());
+		DrawingWithVAO = false;
+
+		VAOBind(0);
+		GL.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+		return;
+	}
 
 	if (hw_weights) {
 		// Bind the weight & joint ID VBOs
@@ -1045,6 +1206,10 @@ void COpenGL3DriverBase::drawGeneric(const void *vertices, const void *indexList
 
 void COpenGL3DriverBase::beginDraw(const VertexType &vertexType, uintptr_t verticesBase)
 {
+	// The attributes are already stored in the VAO bound by drawBuffers().
+	if (DrawingWithVAO)
+		return;
+
 	for (auto &attr : vertexType) {
 		if (attr.mode == VertexAttribute::Mode::Integer && Version.Major < 3) {
 			// assume we know what we're doing and just skip if not supported
@@ -1068,6 +1233,10 @@ void COpenGL3DriverBase::beginDraw(const VertexType &vertexType, uintptr_t verti
 
 void COpenGL3DriverBase::endDraw(const VertexType &vertexType)
 {
+	// Leave the attribute state captured in the bound VAO intact.
+	if (DrawingWithVAO)
+		return;
+
 	for (auto &attr : vertexType)
 		GL.DisableVertexAttribArray(attr.Index);
 }

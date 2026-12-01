@@ -52,6 +52,16 @@ public:
 		{}
 
 		OGLBufferObject Vbo;
+
+		//! Cached vertex array object for vertex buffers (0 if none was created).
+		//! Only used when the driver has VAO support, see initVertexArrayObjects().
+		GLuint Vao = 0;
+		//! GL buffer the cached VAO's attribute pointers refer to.
+		GLuint VaoVbo = 0;
+		//! Weight buffer the cached VAO's skinning attributes refer to (0 if none).
+		GLuint VaoWeights = 0;
+		//! Vertex layout the cached VAO was set up for.
+		const VertexType *VaoVertexType = nullptr;
 	};
 
 	bool _updateHardwareBuffer(SHWBufferLink_opengl *HWBuffer);
@@ -284,6 +294,20 @@ protected:
 
 	bool uploadHardwareBuffer(OGLBufferObject &vbo, const void *buffer, size_t bufferSize, scene::E_HARDWARE_MAPPING hint);
 
+	//! Resolve the optional vertex array object entry points.
+	//! Core VAOs are used on GL3/GLES3, GL_OES_vertex_array_object on GLES2.
+	//! Returns false (and keeps everything zeroed) if VAOs are unavailable,
+	//! in which case the per-draw attribute setup in beginDraw() is used.
+	bool initVertexArrayObjects();
+
+	//! Reuse the cached VAO of a vertex buffer, or rebuild it if the VBO or the
+	//! attribute layout changed. Returns false if no VAO could be created.
+	bool prepareVertexArray(SHWBufferLink_opengl *link, const VertexType &vertexType,
+			SHWBufferLink_opengl *weights);
+
+	//! Delete the cached VAO of a hardware buffer (if any).
+	void deleteVertexArray(SHWBufferLink_opengl *link);
+
 	void createMaterialRenderers();
 
 	void loadShaderData(const io::path &vertexShaderName, const io::path &fragmentShaderName, c8 **vertexShaderData, c8 **fragmentShaderData);
@@ -308,6 +332,19 @@ protected:
 
 	void beginDraw(const VertexType &vertexType, uintptr_t verticesBase);
 	void endDraw(const VertexType &vertexType);
+
+	//! Optional VAO entry points (core GL or GL_OES_vertex_array_object).
+	//! All of them are null when VAOs are not available on this device.
+	using FnGenVertexArrays = void (APIENTRY *)(GLsizei, GLuint *);
+	using FnBindVertexArray = void (APIENTRY *)(GLuint);
+	using FnDeleteVertexArrays = void (APIENTRY *)(GLsizei, const GLuint *);
+	FnGenVertexArrays VAOGen = nullptr;
+	FnBindVertexArray VAOBind = nullptr;
+	FnDeleteVertexArrays VAODelete = nullptr;
+
+	//! Set while drawBuffers() renders through a cached VAO, so that beginDraw()
+	//! and endDraw() leave the attribute state captured in the VAO untouched.
+	bool DrawingWithVAO = false;
 
 	COpenGL3CacheHandler *CacheHandler;
 	core::stringc Name;
