@@ -428,6 +428,24 @@ fixed_virtual_joystick (Fixed virtual joystick) bool false
 #    Requires: touchscreen
 virtual_joystick_triggers_aux1 (Virtual joystick triggers Aux1 button) bool false
 
+#    Fraction of the joystick radius that is ignored, to prevent drift.
+#    Movement starts above this value and reaches full speed at one button size.
+#
+#    Requires: touchscreen
+touch_joystick_deadzone (Virtual joystick deadzone) float 0.10 0.0 0.5
+
+#    Response curve of the virtual joystick.
+#    "linear" is predictable, "quadratic" gives finer control near the center.
+#
+#    Requires: touchscreen
+touch_joystick_curve (Virtual joystick curve) enum linear linear,quadratic
+
+#    Joystick distance (in button sizes) at which Aux1 is triggered when
+#    virtual_joystick_triggers_aux1 is enabled.
+#
+#    Requires: touchscreen
+touch_joystick_sprint_threshold (Virtual joystick sprint threshold) float 1.5 0.5 2.5
+
 [*Gamepads and Joysticks]
 
 #    The time in seconds it takes between repeated events

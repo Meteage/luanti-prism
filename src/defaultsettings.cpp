@@ -562,6 +562,9 @@ void set_default_settings()
 	settings->setDefault("touch_long_tap_delay", "400");
 	settings->setDefault("fixed_virtual_joystick", "false");
 	settings->setDefault("virtual_joystick_triggers_aux1", "false");
+	settings->setDefault("touch_joystick_deadzone", "0.10");
+	settings->setDefault("touch_joystick_curve", "linear");
+	settings->setDefault("touch_joystick_sprint_threshold", "1.5");
 	settings->setDefault("touch_interaction_style", "tap");
 	settings->setDefault("touch_punch_gesture", "short_tap");
 	settings->setDefault("clickable_chat_weblinks", "true");

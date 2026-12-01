@@ -138,6 +138,18 @@ private:
 	bool m_fixed_joystick;
 	bool m_joystick_triggers_aux1;
 
+	// Virtual joystick response (touch_joystick_*).
+	double m_joystick_deadzone = 0.12;
+	bool m_joystick_quadratic = false;
+	double m_joystick_sprint = 1.5;
+
+	// Extra hit margin around every button, in pixels (density-scaled).
+	s32 m_hit_slop = 0;
+	// Camera movement is ignored until the finger has moved this far from the
+	// press point, so that taps do not rotate the view.
+	double m_look_deadzone = 3.0;
+	bool m_look_started = false;
+
 	static void settingChangedCallback(const std::string &name, void *data);
 	void readSettings();
 
@@ -183,6 +195,14 @@ private:
 
 	std::vector<button_info> m_buttons;
 	std::shared_ptr<IGUIImage> m_overflow_btn;
+	// Visual rects of the main buttons, used for the expanded hit test.
+	std::unordered_map<touch_gui_button_id, recti> m_button_rects;
+
+	// Returns the button whose (expanded) hit area contains pos, or nullptr.
+	IGUIElement *findButtonNear(v2s32 pos);
+	// Whether pos is inside a hotbar slot (these must not be stolen by the
+	// expanded button hit test).
+	bool isInsideHotbarRect(v2s32 pos) const;
 
 	bool m_overflow_open = false;
 	std::shared_ptr<IGUIStaticText> m_overflow_bg;

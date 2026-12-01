@@ -187,6 +187,8 @@ static const char *setting_names[] = {
 	"touch_interaction_style",
 	"touchscreen_threshold", "touch_long_tap_delay",
 	"fixed_virtual_joystick", "virtual_joystick_triggers_aux1",
+	"touch_joystick_deadzone", "touch_joystick_curve",
+	"touch_joystick_sprint_threshold",
 	"touch_layout",
 };
 
@@ -222,6 +224,18 @@ void TouchControls::readSettings()
 	m_fixed_joystick = g_settings->getBool("fixed_virtual_joystick");
 	m_joystick_triggers_aux1 = g_settings->getBool("virtual_joystick_triggers_aux1");
 
+	m_joystick_deadzone = g_settings->getFloat("touch_joystick_deadzone", 0.0f, 0.5f);
+	m_joystick_quadratic = g_settings->get("touch_joystick_curve") == "quadratic";
+	m_joystick_sprint = g_settings->getFloat("touch_joystick_sprint_threshold",
+			0.5f, 2.5f);
+
+	// A few pixels of slop make the small buttons (chat, menu, ...) easier to
+	// hit without changing their visual size.
+	m_hit_slop = core::round32(RenderingEngine::getDisplayDensity() * 4.0f);
+	// Ignore sub-pixel jitter when starting a look gesture, otherwise a tap
+	// slightly rotates the view.
+	m_look_deadzone = std::max(3.0, (double)RenderingEngine::getDisplayDensity());
+
 	// Note that other settings also affect the layout:
 	// - ButtonLayout::loadFromSettings: "touch_interaction_style" and "virtual_joystick_triggers_aux1"
 	// - applyLayout: "fixed_virtual_joystick"
@@ -238,6 +252,7 @@ void TouchControls::applyLayout(const ButtonLayout &layout)
 	m_overflow_buttons.clear();
 	m_overflow_button_titles.clear();
 	m_overflow_button_rects.clear();
+	m_button_rects.clear();
 
 	// Initialize joystick display "button".
 	// Joystick is placed on the bottom left of screen.
@@ -269,6 +284,7 @@ void TouchControls::applyLayout(const ButtonLayout &layout)
 			continue;
 
 		recti rect = m_layout.getRect(id, m_screensize, m_button_size, m_texturesource);
+		m_button_rects[id] = rect;
 		if (id == toggle_chat_id)
 			// Chat is shown by default, so chat_hide_btn.png is shown first.
 			addToggleButton(m_buttons, id, m_layout.getTextureName(id, m_texturesource),
@@ -385,6 +401,59 @@ bool TouchControls::isHotbarButton(const SEvent &event)
 	return false;
 }
 
+bool TouchControls::isInsideHotbarRect(v2s32 pos) const
+{
+	for (const auto &[index, rect] : m_hotbar_rects) {
+		if (rect.isPointInside(pos))
+			return true;
+	}
+	return false;
+}
+
+IGUIElement *TouchControls::findButtonNear(v2s32 pos)
+{
+	// The overflow menu has its own exact hit areas; don't steal taps from it.
+	if (m_overflow_open)
+		return nullptr;
+	// Hotbar slots are small and sit next to the buttons, so they must win.
+	if (isInsideHotbarRect(pos))
+		return nullptr;
+
+	IGUIElement *best = nullptr;
+	double best_dist = 0.0;
+
+	for (const auto &[id, rect] : m_button_rects) {
+		core::recti hit = m_layout.getHitRect(id, m_screensize, m_button_size,
+				m_texturesource);
+		hit = core::recti(hit.UpperLeftCorner - v2s32(m_hit_slop, m_hit_slop),
+				hit.LowerRightCorner + v2s32(m_hit_slop, m_hit_slop));
+		if (!hit.isPointInside(pos))
+			continue;
+
+		IGUIElement *element = nullptr;
+		if (id == overflow_id) {
+			element = m_overflow_btn.get();
+		} else {
+			for (const auto &btn : m_buttons) {
+				if (btn.id == id) {
+					element = btn.gui_button.get();
+					break;
+				}
+			}
+		}
+		if (!element)
+			continue;
+
+		// If expanded areas overlap, the button whose center is closer wins.
+		const double dist = (pos - rect.getCenter()).getLengthSQ();
+		if (!best || dist < best_dist) {
+			best = element;
+			best_dist = dist;
+		}
+	}
+	return best;
+}
+
 std::optional<u16> TouchControls::getHotbarSelection()
 {
 	auto selection = m_hotbar_selection;
@@ -469,6 +538,11 @@ void TouchControls::translateEvent(const SEvent &event)
 
 		IGUIElement *element = m_guienv->getRootGUIElement()->getElementFromPoint(touch_pos);
 
+		// A touch that lands just outside a button still counts as a press on
+		// the nearest button. The visual size is unchanged.
+		if (!element)
+			element = findButtonNear(touch_pos);
+
 		// handle overflow menu
 		if (!m_overflow_open) {
 			if (element == m_overflow_btn.get())  {
@@ -529,6 +603,7 @@ void TouchControls::translateEvent(const SEvent &event)
 				m_has_move_id              = true;
 				m_move_id                  = pointer_id;
 				m_move_has_really_moved    = false;
+				m_look_started             = false;
 				m_move_downtime            = porting::getTimeMs();
 				m_move_pos                 = touch_pos;
 				m_had_move_id              = true;
@@ -559,11 +634,20 @@ void TouchControls::translateEvent(const SEvent &event)
 			m_move_pos = touch_pos;
 			m_pointer_pos[event.TouchInput.ID] = touch_pos;
 
-			// update camera_yaw and camera_pitch
-			const double d = g_settings->getFloat("touchscreen_sensitivity", 0.001f, 10.0f)
-					* 6.0f / RenderingEngine::getDisplayDensity();
-			m_camera_yaw_change -= dir_free.X * d;
-			m_camera_pitch_change += dir_free.Y * d;
+			// Don't rotate the view until the finger has left a small deadzone.
+			// This keeps taps from slightly moving the camera.
+			if (!m_look_started &&
+					dir_free_original.getLengthSQ() >
+							m_look_deadzone * m_look_deadzone)
+				m_look_started = true;
+
+			if (m_look_started) {
+				// update camera_yaw and camera_pitch
+				const double d = g_settings->getFloat("touchscreen_sensitivity", 0.001f, 10.0f)
+						* 6.0f / RenderingEngine::getDisplayDensity();
+				m_camera_yaw_change -= dir_free.X * d;
+				m_camera_pitch_change += dir_free.Y * d;
+			}
 
 			if (dir_free_original.getLengthSQ() > touch_threshold_sq)
 				m_move_has_really_moved = true;
@@ -582,14 +666,26 @@ void TouchControls::translateEvent(const SEvent &event)
 				m_joystick_has_really_moved = true;
 
 				const double distance = sqrt(distance_sq);
-				m_joystick_status_aux1 = distance > (half_button_size * 3);
-				float joystick_scale = 0.0f;
-				if (distance > m_touchscreen_threshold) {
-					joystick_scale = 1.0f / m_button_size;
-				}
+				const double norm = distance / m_button_size;
+				m_joystick_status_aux1 = norm > m_joystick_sprint;
 
-				float joystick_x = dir.X * joystick_scale;
-				float joystick_y = dir.Y * joystick_scale;
+				// Deadzone + optional quadratic curve. Full speed is reached
+				// at one button size, like before.
+				double response = 0.0;
+				if (norm > m_joystick_deadzone) {
+					response = (norm - m_joystick_deadzone) /
+							(1.0 - m_joystick_deadzone);
+					response = std::max(0.0, std::min(1.0, response));
+				}
+				if (m_joystick_quadratic)
+					response *= response;
+
+				float joystick_x = 0.0f;
+				float joystick_y = 0.0f;
+				if (distance > 0.0) {
+					joystick_x = dir.X / distance * response;
+					joystick_y = dir.Y / distance * response;
+				}
 				emitGameKeyEvent(KeyType::FORWARD, std::max(0.0f, -joystick_y));
 				emitGameKeyEvent(KeyType::BACKWARD, std::max(0.0f, joystick_y));
 				emitGameKeyEvent(KeyType::LEFT, std::max(0.0f, -joystick_x));
