@@ -44,6 +44,7 @@ struct SIrrlichtCreationParameters
 #endif
 			PrivateData(0),
 			OGLES2ShaderPath("SHADER_PATH_WAS_NOT_SET"),
+			ShaderCacheDir(""),
 			DriverDebug(false)
 	{
 	}
@@ -227,6 +228,21 @@ struct SIrrlichtCreationParameters
 	to set when using OGL-ES 2.0 */
 	io::path OGLES2ShaderPath;
 
+	//! Directory used to cache compiled shader program binaries.
+	/** An empty path (the default) disables the cache. The directory must
+	already exist and be writable. Only used by the OpenGL 3 / GLES drivers;
+	each blob is specific to the GPU driver that produced it. */
+	io::path ShaderCacheDir;
+
 	//! Enable debug and error checks in video driver.
 	bool DriverDebug;
 };
+
+namespace video
+{
+	//! Configure the directory used for the on-disk shader program cache.
+	/** An empty path (the default) disables the cache. This is separate from
+	SIrrlichtCreationParameters::ShaderCacheDir because material renderers do
+	not have access to the driver's private copy of the creation parameters. */
+	void setShaderCacheDir(const char *dir);
+}

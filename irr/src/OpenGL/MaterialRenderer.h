@@ -72,7 +72,17 @@ protected:
 		bool addMaterial = true);
 
 	bool createShader(GLenum shaderType, const char *shader);
-	bool linkProgram();
+	bool linkProgram(bool cacheable);
+	//! Populate uniform/UBO reflection data for an already linked program.
+	//! Also used after loading a program binary from the disk cache.
+	bool setupLinkedProgram();
+
+	//! Disk cache for compiled program binaries. Empty directory = disabled.
+	bool isProgramBinarySupported() const;
+	std::string makeProgramCacheKey(const c8 *vertexShaderProgram,
+			const c8 *pixelShaderProgram) const;
+	bool loadProgramBinary(const std::string &cacheKey);
+	void saveProgramBinary(const std::string &cacheKey);
 
 	COpenGL3DriverBase *Driver;
 	IShaderConstantSetCallBack *CallBack;

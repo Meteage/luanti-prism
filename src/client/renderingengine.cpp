@@ -133,6 +133,22 @@ static inline auto getVideoDriverName(video::E_DRIVER_TYPE driver)
 
 static IrrlichtDevice *createDevice(SIrrlichtCreationParameters params, std::optional<video::E_DRIVER_TYPE> requested_driver)
 {
+	// Cache compiled OpenGL program binaries on disk so that startup and shader
+	// rebuilds (e.g. after a settings change) do not recompile every program.
+	// An empty path disables the cache, and a failure to create the directory
+	// only disables it for this run.
+	if (!porting::path_cache.empty()) {
+		const std::string shader_cache_dir =
+				porting::path_cache + DIR_DELIM + "shader_cache";
+		if (fs::CreateAllDirs(shader_cache_dir)) {
+			params.ShaderCacheDir = shader_cache_dir.c_str();
+			video::setShaderCacheDir(params.ShaderCacheDir.c_str());
+		} else {
+			warningstream << "Could not create shader cache directory: "
+					<< shader_cache_dir << std::endl;
+		}
+	}
+
 	if (requested_driver) {
 		params.DriverType = *requested_driver;
 		infostream << "Trying video driver " << getVideoDriverName(params.DriverType) << std::endl;
