@@ -68,6 +68,7 @@ Hud::Hud(Client *client, LocalPlayer *player,
 	g_settings->registerChangedCallback("dpi_change_notifier", setting_changed_callback, this);
 	g_settings->registerChangedCallback("display_density_factor", setting_changed_callback, this);
 	g_settings->registerChangedCallback("hud_scaling", setting_changed_callback, this);
+	g_settings->registerChangedCallback("hud_hotbar_scale", setting_changed_callback, this);
 	g_settings->registerChangedCallback("hud_layout", layout_changed_callback, this);
 
 	for (auto &hbar_color : hbar_colors)
@@ -158,6 +159,7 @@ Hud::Hud(Client *client, LocalPlayer *player,
 void Hud::readScalingSetting()
 {
 	m_hud_scaling      = g_settings->getFloat("hud_scaling", 0.5f, 20.0f);
+	m_hotbar_scale     = g_settings->getFloat("hud_hotbar_scale", 0.25f, 4.0f);
 	m_scale_factor     = m_hud_scaling * RenderingEngine::getDisplayDensity();
 	m_hotbar_base_imagesize = std::floor(HOTBAR_IMAGE_SIZE *
 		RenderingEngine::getDisplayDensity() + 0.5f);
@@ -167,7 +169,9 @@ void Hud::readScalingSetting()
 
 void Hud::updateHotbarImageSize()
 {
-	f32 scale = m_layout_hotbar.enabled ? m_layout_hotbar.scale : 1.0f;
+	f32 scale = m_hotbar_scale;
+	if (m_layout_hotbar.enabled)
+		scale *= m_layout_hotbar.scale;
 	m_hotbar_imagesize = std::round(m_hotbar_base_imagesize * scale);
 	m_padding = m_hotbar_imagesize / 12;
 }

@@ -304,6 +304,7 @@ void set_default_settings()
 	settings->setDefault("smooth_scrolling", "true");
 	settings->setDefault("hud_hotbar_max_width", "1.0");
 	settings->setDefault("hud_layout", "");
+	settings->setDefault("hud_hotbar_scale", "0.8");
 	settings->setDefault("enable_local_map_saving", "false");
 	settings->setDefault("show_entity_selectionbox", "false");
 	settings->setDefault("arm_inertia", "true");
@@ -560,7 +561,7 @@ void set_default_settings()
 	settings->setDefault("touchscreen_sensitivity", "0.2");
 	settings->setDefault("touchscreen_threshold", "20");
 	settings->setDefault("touch_long_tap_delay", "400");
-	settings->setDefault("fixed_virtual_joystick", "false");
+	settings->setDefault("fixed_virtual_joystick", "true");
 	settings->setDefault("virtual_joystick_triggers_aux1", "false");
 	settings->setDefault("touch_joystick_deadzone", "0.10");
 	settings->setDefault("touch_joystick_curve", "linear");

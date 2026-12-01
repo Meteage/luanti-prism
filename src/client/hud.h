@@ -142,6 +142,8 @@ private:
 	ITextureSource *tsrc = nullptr;
 
 	float m_hud_scaling; // cached luanti setting
+	// User preference (hud_hotbar_scale), applied to the hotbar only.
+	float m_hotbar_scale = 1.0f;
 	float m_scale_factor;
 	v3s16 m_camera_offset;
 	v2u32 m_screensize;

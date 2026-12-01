@@ -416,11 +416,11 @@ touchscreen_threshold (Movement threshold) int 20 0 100
 #    Requires: touchscreen
 touch_long_tap_delay (Threshold for long taps) int 400 100 1000
 
-#    Fixes the position of virtual joystick.
-#    If disabled, virtual joystick will center to first-touch's position.
+#    Fixes the position of virtual joystick to the bottom left corner.
+#    If disabled, the joystick appears wherever you first touch the screen.
 #
 #    Requires: touchscreen
-fixed_virtual_joystick (Fixed virtual joystick) bool false
+fixed_virtual_joystick (Fixed virtual joystick position) bool true
 
 #    Use virtual joystick to trigger "Aux1" button.
 #    If enabled, virtual joystick will also tap "Aux1" button when out of main circle.
@@ -948,6 +948,12 @@ menu_theme (Menu theme) enum light dark,light
 
 #    Modifies the size of the HUD elements.
 hud_scaling (HUD scaling) float 1.0 0.5 20
+
+#    Scales the item hotbar (slots, padding and item icons).
+#    Unlike "HUD scaling" this only affects the hotbar.
+#
+#    The "scale" field of hud_layout.hotbar is applied on top of this value.
+hud_hotbar_scale (Item hotbar size) float 0.8 0.5 2.0
 
 #    Whether name tag backgrounds should be shown by default.
 #    Mods may still set a background.

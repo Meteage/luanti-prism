@@ -58,6 +58,10 @@ Size multiplier of the element. `1.0` is the current default size. It scales
 the hotbar slot size (including its padding), the statbar icon size, and the
 crosshair drawing size. The offset itself is not scaled by it.
 
+For the hotbar, the `hud_hotbar_scale` setting (Settings → HUD → Item hotbar
+size) is applied on top of this value. `hud_layout` is meant for the layout,
+`hud_hotbar_scale` is the user's size preference.
+
 ### `vertical`
 
 Only meaningful for `hotbar`. When `true` the slots are laid out in a column
