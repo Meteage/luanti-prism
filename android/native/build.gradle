@@ -49,7 +49,8 @@ android {
 
 def depsDir = layout.buildDirectory.dir("../deps").get().asFile
 // need to do the check here so we can properly skip both tasks
-if (new File(depsDir, 'armeabi-v7a').exists()) {
+// The lite deps archive only contains 64-bit ABIs, so accept either directory.
+if (new File(depsDir, 'armeabi-v7a').exists() || new File(depsDir, 'arm64-v8a').exists()) {
 	tasks.register('getDeps') {
 		doLast { logger.lifecycle('Using existing deps from {}', depsDir) }
 	}
@@ -60,6 +61,9 @@ if (new File(depsDir, 'armeabi-v7a').exists()) {
 		src 'https://github.com/luanti-org/luanti_android_deps/releases/download/latest/deps-lite.zip'
 		dest depsZip
 		overwrite false
+		// A previously downloaded archive is reused as-is; only hit the
+		// network when it is missing (the release check needs github.com).
+		onlyIf { !depsZip.get().asFile.exists() }
 	}
 
 	tasks.register("getDeps", Copy) {
