@@ -13,6 +13,7 @@
 #include "IGUIFont.h"
 #include "IGUIStaticText.h"
 #include "util/enum_string.h"
+#include "util/numeric.h"
 
 const struct EnumString es_TouchInteractionStyle[] =
 {
@@ -292,10 +293,22 @@ core::recti ButtonLayout::getRect(touch_gui_button_id btn,
 	const ButtonMeta &meta = layout.at(btn);
 	v2s32 pos = meta.getPos(screensize, button_size);
 
+	const float scale = rangelim(meta.scale, 0.5f, 2.0f);
+	const s32 height = std::max(1, core::round32(button_size * scale));
 	v2u32 orig_size = getButtonTexture(btn, tsrc)->getOriginalSize();
-	v2s32 size((button_size * orig_size.X) / orig_size.Y, button_size);
+	v2s32 size((height * orig_size.X) / (s32)orig_size.Y, height);
 
 	return core::recti(pos - size / 2, core::dimension2di(size));
+}
+
+core::recti ButtonLayout::getHitRect(touch_gui_button_id btn,
+		v2u32 screensize, s32 button_size, ISimpleTextureSource *tsrc)
+{
+	core::recti rect = getRect(btn, screensize, button_size, tsrc);
+	const ButtonMeta &meta = layout.at(btn);
+	const s32 margin = core::round32(button_size * rangelim(meta.hitbox, 0.0f, 0.5f));
+	return core::recti(rect.UpperLeftCorner - v2s32(margin, margin),
+			rect.LowerRightCorner + v2s32(margin, margin));
 }
 
 std::vector<touch_gui_button_id> ButtonLayout::getMissingButtons()
@@ -324,6 +337,10 @@ void ButtonLayout::serializeJson(std::ostream &os) const
 			button["offset_y"] = meta.offset.Y;
 			if (!meta.texture.empty())
 				button["texture"] = meta.texture;
+			if (meta.scale != 1.0f)
+				button["scale"] = meta.scale;
+			if (meta.hitbox != 0.0f)
+				button["hitbox"] = meta.hitbox;
 
 			root["layout"][button_names[id]] = button;
 		}
@@ -383,6 +400,12 @@ ButtonLayout::ButtonMap ButtonLayout::deserializeJson(std::istream &is)
 		// optional, added later than version 1: per-button texture override
 		if (value["texture"].isString())
 			meta.texture = value["texture"].asString();
+
+		// optional: per-button size and hit margin
+		if (value["scale"].isNumeric())
+			meta.scale = rangelim(value["scale"].asFloat(), 0.5f, 2.0f);
+		if (value["hitbox"].isNumeric())
+			meta.hitbox = rangelim(value["hitbox"].asFloat(), 0.0f, 0.5f);
 
 		data.emplace(id, meta);
 	}

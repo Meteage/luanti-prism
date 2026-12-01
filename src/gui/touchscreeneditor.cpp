@@ -10,6 +10,7 @@
 #include "gettext.h"
 #include "irr_gui_ptr.h"
 #include "settings.h"
+#include "util/numeric.h"
 
 #include "IGUIButton.h"
 #include "IGUIFont.h"
@@ -40,6 +41,11 @@ GUITouchscreenLayout::GUITouchscreenLayout(gui::IGUIEnvironment* env,
 
 	m_gui_remove_btn = grab_gui_element<IGUIButton>(Environment->addButton(
 		core::recti(), this, -1, wstrgettext("Remove").c_str()));
+
+	m_gui_smaller_btn = grab_gui_element<IGUIButton>(Environment->addButton(
+		core::recti(), this, -1, L"-"));
+	m_gui_bigger_btn = grab_gui_element<IGUIButton>(Environment->addButton(
+		core::recti(), this, -1, L"+"));
 }
 
 GUITouchscreenLayout::~GUITouchscreenLayout()
@@ -172,6 +178,8 @@ static void layout_menu_row(v2u32 screensize,
 		btn_w = std::max(btn_w, (s32)(dim.Width * 1.5f));
 		btn_h = std::max(btn_h, (s32)(dim.Height * 2.5f));
 	}
+	// Keep narrow labels (such as "-" and "+") tappable.
+	btn_w = std::max(btn_w, (s32)(btn_h * 0.8f));
 
 	const s32 row_width = ((btn_w + spacing) * row.size()) - spacing;
 	s32 x = screensize.X / 2 - row_width / 2;
@@ -193,7 +201,7 @@ void GUITouchscreenLayout::regenerateMenu(v2u32 screensize)
 	else if (!have_selection)
 		m_gui_help_text->setText(wstrgettext("Tap a button to select it. Drag a button to move it.").c_str());
 	else
-		m_gui_help_text->setText(wstrgettext("Tap outside to deselect.").c_str());
+		m_gui_help_text->setText(wstrgettext("Tap outside to deselect. Use -/+ to resize.").c_str());
 
 	IGUIFont *font = m_gui_help_text->getActiveFont();
 	sanity_check(font);
@@ -226,8 +234,18 @@ void GUITouchscreenLayout::regenerateMenu(v2u32 screensize)
 
 	m_gui_remove_btn->setVisible(remove_visible);
 
-	if (remove_visible) {
-		std::vector row2{m_gui_remove_btn};
+	bool resize_visible = m_mode != Mode::Add && have_selection;
+	m_gui_smaller_btn->setVisible(resize_visible);
+	m_gui_bigger_btn->setVisible(resize_visible);
+
+	if (resize_visible || remove_visible) {
+		std::vector<std::shared_ptr<IGUIButton>> row2;
+		if (resize_visible) {
+			row2.push_back(m_gui_smaller_btn);
+			row2.push_back(m_gui_bigger_btn);
+		}
+		if (remove_visible)
+			row2.push_back(m_gui_remove_btn);
 		layout_menu_row(screensize, row2, row2, true);
 	}
 }
@@ -271,6 +289,32 @@ void GUITouchscreenLayout::updateDragState(v2u32 screensize, v2s32 mouse_movemen
 
 	ButtonMeta &meta = m_layout.layout.at(m_selected_btn);
 	meta.setPos(rect.getCenter(), screensize, m_button_size);
+
+	// Snap to the screen edges and center lines so buttons can be aligned
+	// without pixel-perfect dragging.
+	const s32 snap = std::max(8, core::round32(RenderingEngine::getDisplayDensity() * 4.0f));
+	const s32 half_w = rect.getWidth() / 2;
+	const s32 half_h = rect.getHeight() / 2;
+	const s32 sw = screensize.X;
+	const s32 sh = screensize.Y;
+	v2s32 center = rect.getCenter();
+
+	if (std::abs(center.X - half_w) <= snap)
+		center.X = half_w;
+	else if (std::abs(center.X - (sw - half_w)) <= snap)
+		center.X = sw - half_w;
+	else if (std::abs(center.X - sw / 2) <= snap)
+		center.X = sw / 2;
+
+	if (std::abs(center.Y - half_h) <= snap)
+		center.Y = half_h;
+	else if (std::abs(center.Y - (sh - half_h)) <= snap)
+		center.Y = sh - half_h;
+	else if (std::abs(center.Y - sh / 2) <= snap)
+		center.Y = sh / 2;
+
+	if (center != rect.getCenter())
+		meta.setPos(center, screensize, m_button_size);
 
 	rect = m_layout.getRect(m_selected_btn, screensize, m_button_size, m_tsrc);
 
@@ -388,6 +432,18 @@ bool GUITouchscreenLayout::OnEvent(const SEvent& event)
 			if (event.GUIEvent.Caller == m_gui_remove_btn.get()) {
 				m_layout.layout.erase(m_selected_btn);
 				regenerateGui(screensize);
+				return true;
+			}
+
+			if (event.GUIEvent.Caller == m_gui_smaller_btn.get() ||
+					event.GUIEvent.Caller == m_gui_bigger_btn.get()) {
+				if (m_selected_btn != touch_gui_button_id_END) {
+					ButtonMeta &meta = m_layout.layout.at(m_selected_btn);
+					const float delta = (event.GUIEvent.Caller == m_gui_bigger_btn.get())
+							? 0.1f : -0.1f;
+					meta.scale = rangelim(meta.scale + delta, 0.5f, 2.0f);
+					regenerateGui(screensize);
+				}
 				return true;
 			}
 

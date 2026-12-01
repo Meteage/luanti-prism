@@ -27,6 +27,8 @@ but it can also be edited by hand.
 | `position_x` / `position_y` | Center of the button as a fraction of the screen size, `0`–`1`. |
 | `offset_x` / `offset_y` | Additional offset, multiplied by the global button size. |
 | `texture` | **Optional.** Texture to use for this button instead of the default. |
+| `scale` | **Optional.** Size multiplier, `0.5`–`2.0` (default `1.0`). The editor's `-`/`+` buttons write this. |
+| `hitbox` | **Optional.** Extra hit margin as a fraction of the button size, `0`–`0.5` (default `0`). Added on top of the built-in touch slop. |
 
 Buttons that are not listed are placed automatically in a grid. Required buttons
 (currently only `overflow`) are always added; if they are missing from the JSON

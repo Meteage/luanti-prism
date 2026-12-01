@@ -77,6 +77,8 @@ private:
 	std::shared_ptr<gui::IGUIButton> m_gui_done_btn;
 
 	std::shared_ptr<gui::IGUIButton> m_gui_remove_btn;
+	std::shared_ptr<gui::IGUIButton> m_gui_smaller_btn;
+	std::shared_ptr<gui::IGUIButton> m_gui_bigger_btn;
 
 	void regenerateMenu(v2u32 screensize);
 };

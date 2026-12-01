@@ -81,6 +81,16 @@ struct ButtonMeta {
 	// textures/base/pack. Empty means the default from button_image_names.
 	std::string texture;
 
+	// Optional size multiplier (clamped to 0.5..2.0, default 1.0).
+	// The editor uses it for the "smaller"/"bigger" buttons; it can also be set
+	// directly in the touch_layout JSON.
+	float scale = 1.0f;
+
+	// Optional extra hit margin, as a fraction of the button size (0..0.5).
+	// The actual hit area is the visual rect expanded by this on all sides, on
+	// top of the global touch slop.
+	float hitbox = 0.0f;
+
 	// Returns the button's effective center position in pixels.
 	v2s32 getPos(v2u32 screensize, s32 button_size) const;
 	// Sets the button's effective center position in pixels.
@@ -125,6 +135,11 @@ struct ButtonLayout {
 	ButtonMap preserved_disallowed;
 
 	core::recti getRect(touch_gui_button_id btn,
+			v2u32 screensize, s32 button_size, ISimpleTextureSource *tsrc);
+
+	// Returns the button's visual rect expanded by the per-button hitbox margin
+	// (ButtonMeta::hitbox). TouchControls adds the global touch slop on top.
+	core::recti getHitRect(touch_gui_button_id btn,
 			v2u32 screensize, s32 button_size, ISimpleTextureSource *tsrc);
 
 	std::vector<touch_gui_button_id> getMissingButtons();
