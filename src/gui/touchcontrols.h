@@ -75,6 +75,9 @@ public:
 
 	void translateEvent(const SEvent &event);
 	void applyContextControls(const TouchInteractionMode &mode);
+	// Recreate the buttons from the current layout/settings. Used after the
+	// server media arrives, so mod-provided button textures are found.
+	void reloadLayout();
 
 	double getYawChange()
 	{

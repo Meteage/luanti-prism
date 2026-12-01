@@ -744,6 +744,11 @@ void TouchControls::show()
 	setVisible(true);
 }
 
+void TouchControls::reloadLayout()
+{
+	applyLayout(ButtonLayout::loadFromSettings());
+}
+
 void TouchControls::applyContextControls(const TouchInteractionMode &mode)
 {
 	if (m_interaction_style == BUTTONS_CROSSHAIR)

@@ -518,6 +518,12 @@ void Game::run()
 		if (m_screenshot_timer > 0.0f)
 			m_screenshot_timer -= dtime;
 
+		if (m_touch_reload_timer > 0.0f) {
+			m_touch_reload_timer -= dtime;
+			if (m_touch_reload_timer <= 0.0f && g_touchcontrols)
+				g_touchcontrols->reloadLayout();
+		}
+
 		framemarker.start();
 
 		g_fontengine->handleReload();
@@ -859,6 +865,13 @@ bool Game::createClient(const GameStartData &start_data)
 		}
 		return false;
 	}
+
+	// The touch controls are created in initGui(), before the server media is
+	// available. Button textures that come from mods (e.g. a touch_layout
+	// "texture" override) would be missing at that point. Reload the layout a
+	// bit later, once the client has actually registered the media textures.
+	if (g_touchcontrols)
+		m_touch_reload_timer = 2.0f;
 
 	// Pre-calculate crack length
 	{
