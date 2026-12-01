@@ -580,6 +580,9 @@ ParticleBuffer::ParticleBuffer(ClientEnvironment *env, const video::SMaterial &m
 	m_mesh_buffer(make_irr<scene::SMeshBuffer>())
 {
 	m_mesh_buffer->getMaterial() = material;
+	// Particle vertices are rewritten every frame, so let the driver keep them
+	// in a streaming VBO instead of uploading client-side arrays on every draw.
+	m_mesh_buffer->setHardwareMappingHint(scene::EHM_STREAM);
 }
 
 static constexpr u16 quad_indices[] = { 0, 1, 2, 2, 3, 0 };
@@ -600,6 +603,9 @@ std::optional<u16> ParticleBuffer::allocate()
 			vertices[4 * index + i] = video::S3DVertex();
 		for (u16 i = 0; i < 6; i++)
 			indices[6 * index + i] = 4 * index + quad_indices[i];
+		// The slot was reset above; the hardware buffers still hold the data
+		// of the particle that previously used it.
+		m_mesh_buffer->setDirty();
 		return index;
 	}
 
@@ -612,6 +618,8 @@ std::optional<u16> ParticleBuffer::allocate()
 	std::array<video::S3DVertex, 4> vertices {};
 	m_mesh_buffer->append(&vertices.front(), 4, quad_indices, 6);
 	index = m_count++;
+	// append() writes the arrays directly and does not flag them as changed.
+	m_mesh_buffer->setDirty();
 	return index;
 }
 
@@ -621,6 +629,8 @@ void ParticleBuffer::release(u16 index)
 	u16 *indices = m_mesh_buffer->getIndices();
 	for (u16 i = 0; i < 6; i++)
 		indices[6 * index + i] = 0;
+	// Only the indices change here; the vertex data stays valid for re-use.
+	m_mesh_buffer->setDirty(scene::EBT_INDEX);
 	m_free_list.push_back(index);
 }
 
@@ -629,6 +639,11 @@ video::S3DVertex *ParticleBuffer::getVertices(u16 index)
 	if (index >= m_count)
 		return nullptr;
 	m_bounding_box_dirty = true;
+	// The returned pointer is handed out for writing (Particle::step()); flag
+	// the vertex buffer so the driver re-uploads it on the next draw. The
+	// driver compares ChangedID at draw time, so marking it once per particle
+	// still results in at most one upload per frame and buffer.
+	m_mesh_buffer->setDirty(scene::EBT_VERTEX);
 	return &(static_cast<video::S3DVertex *>(m_mesh_buffer->getVertices())[4 * index]);
 }
 
