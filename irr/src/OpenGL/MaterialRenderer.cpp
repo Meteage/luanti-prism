@@ -87,6 +87,7 @@ COpenGL3MaterialRenderer::~COpenGL3MaterialRenderer()
 	}
 
 	UniformInfo.clear();
+	UniformIdCache.clear();
 }
 
 GLuint COpenGL3MaterialRenderer::getProgram() const
@@ -103,6 +104,10 @@ void COpenGL3MaterialRenderer::init(s32 &outMaterialTypeNr,
 	outMaterialTypeNr = -1;
 
 	Program = GL.CreateProgram();
+
+	// A (re)created program invalidates all previously cached uniform info.
+	UniformInfo.clear();
+	UniformIdCache.clear();
 
 	if (!Program)
 		return;
@@ -219,6 +224,9 @@ bool COpenGL3MaterialRenderer::createShader(GLenum shaderType, const char *shade
 bool COpenGL3MaterialRenderer::linkProgram()
 {
 	if (Program) {
+		// UniformInfo and the name cache are rebuilt from the linked program.
+		UniformIdCache.clear();
+
 		GL.LinkProgram(Program);
 
 		GLint status = 0;
@@ -310,12 +318,24 @@ s32 COpenGL3MaterialRenderer::getVertexShaderConstantID(const c8 *name)
 
 s32 COpenGL3MaterialRenderer::getPixelShaderConstantID(const c8 *name)
 {
+	if (!name)
+		return -1;
+
+	auto it = UniformIdCache.find(name);
+	if (it != UniformIdCache.end())
+		return it->second;
+
+	s32 id = -1;
 	for (u32 i = 0; i < UniformInfo.size(); ++i) {
-		if (UniformInfo[i].name == name)
-			return i;
+		if (UniformInfo[i].name == name) {
+			id = static_cast<s32>(i);
+			break;
+		}
 	}
 
-	return -1;
+	// Also cache misses, they are queried repeatedly for optional uniforms.
+	UniformIdCache.emplace(name, id);
+	return id;
 }
 
 bool COpenGL3MaterialRenderer::setVertexShaderConstant(s32 index, const f32 *floats, int count)

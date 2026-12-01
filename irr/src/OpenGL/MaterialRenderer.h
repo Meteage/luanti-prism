@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <functional>
+#include <map>
 #include <string>
 #include <vector>
 #include "EMaterialTypes.h"
@@ -88,6 +90,10 @@ protected:
 
 	GLuint Program;
 	std::vector<SUniformInfo> UniformInfo;
+	// Maps uniform name to its index in UniformInfo so that uniform setters
+	// don't need to scan the whole list by name on every call. Filled lazily
+	// and cleared whenever the program is linked again.
+	std::map<std::string, s32, std::less<>> UniformIdCache;
 	s32 UserData;
 };
 
