@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="label">Luanti</string>
+    <string name="label">Luanti Neo</string>
     <string name="loading">加载中…</string>
     <string name="notification_channel_name">一般通知</string>
     <string name="notification_channel_description">Luanti 的通知</string>

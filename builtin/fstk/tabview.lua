@@ -101,7 +101,7 @@ local function sidebar_formspec(self, plan)
 
 	-- brand
 	out[#out + 1] = ("image[0.4,0.42;0.62,0.62;%s]"):format(mm_theme.tex("logo.png"))
-	out[#out + 1] = "label[1.14,0.6;Luanti]"
+	out[#out + 1] = "label[1.14,0.6;Luanti Neo]"
 	local version = ""
 	if core.get_version then
 		version = core.get_version().string or ""
@@ -218,7 +218,7 @@ local function get_formspec(self)
 		out[#out + 1] = ("box[%f,0;0.04,%f;#ffffff12]"):format(SW - 0.02, H)
 
 		out[#out + 1] = ("label[%f,%f;%s]"):format(plan.CX, H - 0.4,
-				core.colorize("#3f4550", "Luanti " ..
+				core.colorize("#3f4550", "Luanti Neo " ..
 						(core.get_version and core.get_version().string or "")))
 
 		out[#out + 1] = sidebar_formspec(self, plan)
