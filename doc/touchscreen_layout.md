@@ -44,10 +44,17 @@ If the texture cannot be found, a warning is logged and the built-in default
 icon for that button is used instead. Because the file is only a name, a texture
 pack that wants to ship its own icon set has to provide the files too.
 
+`touch_layout` is a **global client setting**, not a per-world one. A name that
+only resolves inside one world (for example media shipped by a mod that is only
+enabled there) breaks every other world: the button falls back to the default
+icon and the log fills up with dummy-image warnings. Put custom icons in a
+texture pack or in `textures/base/pack` instead of referring to mod media.
+
 A texture pack can also simply replace the default file names
 (`jump_btn.png`, `zoom.png`, `inventory_btn.png`, …) — that works without
-touching `touch_layout` at all. Use the `texture` key when you want several
-icon sets, or want to change an individual button only.
+touching `touch_layout` at all, and it is how this build ships its own skin.
+Use the `texture` key when you want several icon sets, or want to change an
+individual button only.
 
 ## Button names
 

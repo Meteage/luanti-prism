@@ -102,6 +102,16 @@ public:
 		return is_known;
 	}
 
+	bool textureExists(const std::string &name) override
+	{
+		// Composed texture strings are resolved on demand, so we cannot
+		// tell whether all their parts exist without generating them.
+		if (name.find('^') != std::string::npos ||
+				name.find('[') != std::string::npos)
+			return true;
+		return isKnownSourceImage(name);
+	}
+
 	// Processes queued texture requests from other threads.
 	// Shall be called from the main thread.
 	void processQueue();

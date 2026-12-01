@@ -254,18 +254,25 @@ video::ITexture *ButtonLayout::getTexture(touch_gui_button_id btn, ISimpleTextur
 	return tex;
 }
 
-std::string ButtonLayout::getTextureName(touch_gui_button_id btn) const
+std::string ButtonLayout::getTextureName(touch_gui_button_id btn,
+		ISimpleTextureSource *tsrc) const
 {
 	auto it = layout.find(btn);
-	if (it != layout.end() && !it->second.texture.empty())
-		return it->second.texture;
+	if (it != layout.end() && !it->second.texture.empty()) {
+		// A global setting can reference a texture that only exists in some
+		// worlds (mod media), so check that it is actually available.
+		if (!tsrc || tsrc->textureExists(it->second.texture))
+			return it->second.texture;
+		warningstream << "Touchscreen button texture not found: "
+				<< it->second.texture << ", using the default instead." << std::endl;
+	}
 	return button_image_names[btn];
 }
 
 video::ITexture *ButtonLayout::getButtonTexture(touch_gui_button_id btn,
 		ISimpleTextureSource *tsrc) const
 {
-	const std::string name = getTextureName(btn);
+	const std::string name = getTextureName(btn, tsrc);
 	video::ITexture *tex = tsrc->getTexture(name);
 	if (!tex) {
 		// necessary in the mainmenu

@@ -271,13 +271,13 @@ void TouchControls::applyLayout(const ButtonLayout &layout)
 		recti rect = m_layout.getRect(id, m_screensize, m_button_size, m_texturesource);
 		if (id == toggle_chat_id)
 			// Chat is shown by default, so chat_hide_btn.png is shown first.
-			addToggleButton(m_buttons, id, m_layout.getTextureName(id),
+			addToggleButton(m_buttons, id, m_layout.getTextureName(id, m_texturesource),
 					"chat_show_btn.png", rect, true);
 		else if (id == overflow_id)
 			m_overflow_btn = grab_gui_element<IGUIImage>(
 					makeButtonDirect(id, rect, true));
 		else
-			addButton(m_buttons, id, m_layout.getTextureName(id), rect, true);
+			addButton(m_buttons, id, m_layout.getTextureName(id, m_texturesource), rect, true);
 	}
 
 	IGUIStaticText *background = m_guienv->addStaticText(L"",
@@ -299,10 +299,10 @@ void TouchControls::applyLayout(const ButtonLayout &layout)
 			[&] (touch_gui_button_id id, v2s32 pos, recti rect) {
 		if (id == toggle_chat_id)
 			// Chat is shown by default, so chat_hide_btn.png is shown first.
-			addToggleButton(m_overflow_buttons, id, m_layout.getTextureName(id),
+			addToggleButton(m_overflow_buttons, id, m_layout.getTextureName(id, m_texturesource),
 					"chat_show_btn.png", rect, false);
 		else
-			addButton(m_overflow_buttons, id, m_layout.getTextureName(id), rect, false);
+			addButton(m_overflow_buttons, id, m_layout.getTextureName(id, m_texturesource), rect, false);
 
 		IGUIStaticText *text = m_guienv->addStaticText(L"", recti());
 		make_button_grid_title(text, id, pos, rect);

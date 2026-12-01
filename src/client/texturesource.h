@@ -39,6 +39,11 @@ public:
 	/// @brief Generates a texture string into a standard texture
 	virtual video::ITexture *getTexture(
 			const std::string &name, u32 *id = nullptr) = 0;
+
+	/// @brief Returns whether a texture with this name can be resolved
+	/// (texture pack, base pack or media sent by the server).
+	/// Implementations that cannot tell should return true.
+	virtual bool textureExists(const std::string &name) { return true; }
 };
 
 class ITextureSource : public ISimpleTextureSource

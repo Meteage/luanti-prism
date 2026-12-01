@@ -106,8 +106,9 @@ struct ButtonLayout {
 	static video::ITexture *getTexture(touch_gui_button_id btn, ISimpleTextureSource *tsrc);
 
 	// Returns the texture name to use for this button: the per-button override
-	// from the layout if present, otherwise the built-in default.
-	std::string getTextureName(touch_gui_button_id btn) const;
+	// from the layout if it exists, otherwise the built-in default.
+	std::string getTextureName(touch_gui_button_id btn,
+			ISimpleTextureSource *tsrc) const;
 	// Like getTexture(), but honours the per-button texture override.
 	video::ITexture *getButtonTexture(touch_gui_button_id btn,
 			ISimpleTextureSource *tsrc) const;
