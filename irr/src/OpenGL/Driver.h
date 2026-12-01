@@ -101,6 +101,10 @@ public:
 	//! Sets a material.
 	void setMaterial(const SMaterial &material) override;
 
+	//! Enable/disable the 2D override material. Flushes the pending 2D batch
+	//! because chooseMaterial2D() reads the override state for every batch.
+	void enableMaterial2D(bool enable = true) override;
+
 	virtual void draw2DImage(const video::ITexture *texture,
 			const core::position2d<s32> &destPos,
 			const core::rect<s32> &sourceRect, const core::rect<s32> *clipRect = 0,
@@ -327,6 +331,11 @@ protected:
 	void drawArrays(GLenum primitiveType, const VertexType &vertexType, const void *vertices, int vertexCount);
 	void drawElements(GLenum primitiveType, const VertexType &vertexType, const void *vertices, int vertexCount, const u16 *indices, int indexCount);
 
+	//! Merge strictly consecutive compatible draw2DImage() quads into a single
+	//! draw call. See the implementation of draw2DImage() for the batching rules.
+	//! Every entry point that can change GL state or draw must call this first.
+	void flush2DBatch();
+
 	void drawGeneric(const void *vertices, const void *indexList, u32 primitiveCount,
 		E_VERTEX_TYPE vType, scene::E_PRIMITIVE_TYPE pType, E_INDEX_TYPE iType);
 
@@ -396,6 +405,65 @@ private:
 
 	OGLBufferObject QuadIndexVBO = OGLBufferObject(OGLBufferObject::TARGET_IBO);
 	void initQuadsIndices(u32 max_vertex_count = 65536);
+
+	//! Key that identifies a run of draw2DImage() quads which can be merged
+	//! into one draw call without changing any observable state. A change in
+	//! any field ends the current batch; quads are never reordered.
+	struct S2DBatchKey
+	{
+		const video::ITexture *Texture = nullptr;
+		//! Per-vertex alpha is in use (at least one corner has alpha < 255).
+		//! This is exactly the `alpha` argument previously passed to
+		//! setRenderStates2DMode() for each individual quad.
+		bool VertexAlpha = false;
+		//! The texture's own alpha channel is used (useAlphaChannelOfTexture).
+		bool AlphaChannel = false;
+		bool HasClipRect = false;
+		//! True while the 2D override material is enabled: the material used by
+		//! chooseMaterial2D() can differ, so batches must not span a change.
+		bool OverrideMaterial2D = false;
+		//! Bumped by enableMaterial2D(); guards against an override change that
+		//! was not accompanied by a flush.
+		u32 Material2DGeneration = 0;
+		core::rect<s32> ClipRect;
+
+		bool operator==(const S2DBatchKey &other) const
+		{
+			if (Texture != other.Texture ||
+					VertexAlpha != other.VertexAlpha ||
+					AlphaChannel != other.AlphaChannel ||
+					HasClipRect != other.HasClipRect ||
+					OverrideMaterial2D != other.OverrideMaterial2D ||
+					Material2DGeneration != other.Material2DGeneration)
+				return false;
+			if (!HasClipRect)
+				return true;
+			return ClipRect.UpperLeftCorner.X == other.ClipRect.UpperLeftCorner.X &&
+					ClipRect.UpperLeftCorner.Y == other.ClipRect.UpperLeftCorner.Y &&
+					ClipRect.LowerRightCorner.X == other.ClipRect.LowerRightCorner.X &&
+					ClipRect.LowerRightCorner.Y == other.ClipRect.LowerRightCorner.Y;
+		}
+	};
+
+	//! Pending quads of consecutive, compatible draw2DImage() calls. Vertices
+	//! are appended in groups of four and indexed through QuadIndexVBO, which
+	//! holds the 0,1,2,0,2,3 pattern for each quad.
+	struct S2DBatchState
+	{
+		std::vector<S3DVertex> Vertices;
+		S2DBatchKey Key;
+		bool Active = false;
+		//! True while this batch has GL_SCISSOR_TEST enabled. The test is kept
+		//! on for the whole batch and switched off again when it is flushed.
+		bool ScissorEnabled = false;
+	};
+	S2DBatchState Batch2D;
+	OGLBufferObject Batch2DVertexVBO = OGLBufferObject(OGLBufferObject::TARGET_VBO);
+	u32 Material2DGeneration = 0;
+
+	//! Maximum number of quads per batch. Must match QuadIndexVBO's capacity,
+	//! which is built for 65536 vertices (16384 quads).
+	static constexpr u32 S2D_MAX_BATCH_QUADS = 16384;
 
 	u16 MaxJointTransforms = 0;
 	void initMaxJointTransforms();

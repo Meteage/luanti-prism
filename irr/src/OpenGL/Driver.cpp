@@ -175,8 +175,13 @@ COpenGL3DriverBase::COpenGL3DriverBase(const SIrrlichtCreationParameters &params
 
 COpenGL3DriverBase::~COpenGL3DriverBase()
 {
+	// Make sure no quads are silently dropped (the GL context is still alive:
+	// the buffers below need it, too).
+	flush2DBatch();
+
 	QuadIndexVBO.destroy();
 	JointTransformsUBO.destroy();
+	Batch2DVertexVBO.destroy();
 
 	deleteMaterialRenders();
 
@@ -447,6 +452,9 @@ void COpenGL3DriverBase::createMaterialRenderers()
 
 bool COpenGL3DriverBase::setMaterialTexture(u32 layerIdx, const video::ITexture *texture)
 {
+	// Binding a texture is a state change that pending 2D quads must not cross.
+	flush2DBatch();
+
 	Material.TextureLayers[layerIdx].Texture = const_cast<ITexture *>(texture); // function uses const-pointer for texture because all draw functions use const-pointers already
 	return CacheHandler->getTextureCache().set(0, texture);
 }
@@ -465,6 +473,9 @@ bool COpenGL3DriverBase::beginScene(u16 clearFlag, SColor clearColor, f32 clearD
 
 bool COpenGL3DriverBase::endScene()
 {
+	// Pending 2D quads have to reach the framebuffer before the swap.
+	flush2DBatch();
+
 	CNullDriver::endScene();
 
 	GL.Flush();
@@ -484,12 +495,19 @@ const core::matrix4 &COpenGL3DriverBase::getTransform(E_TRANSFORMATION_STATE sta
 //! sets transformation
 void COpenGL3DriverBase::setTransform(E_TRANSFORMATION_STATE state, const core::matrix4 &mat)
 {
+	// A transform change can affect any following draw; end the batch first.
+	flush2DBatch();
+
 	Matrices[state] = mat;
 	Transformation3DChanged = true;
 }
 
 void COpenGL3DriverBase::setJointTransforms(const std::vector<core::matrix4> &jointMatrices)
 {
+	// Binds a uniform buffer (GL state). Pending 2D quads don't use it, but
+	// flushing keeps every state change strictly behind the batch.
+	flush2DBatch();
+
 	assert(jointMatrices.size() <= getMaxJointTransforms());
 	JointTransformsUBO.upload(jointMatrices.data(), jointMatrices.size() * sizeof(core::matrix4), 0, GL_DYNAMIC_DRAW);
 	GL.BindBufferBase(GL_UNIFORM_BUFFER, 0, JointTransformsUBO.getName());
@@ -705,6 +723,9 @@ void COpenGL3DriverBase::drawBuffers(const scene::IVertexBuffer *vb,
 	const scene::IIndexBuffer *ib, u32 PrimitiveCount,
 	scene::E_PRIMITIVE_TYPE PrimitiveType)
 {
+	// drawMeshBuffer() lands here; it is a 3D/mesh draw entry point.
+	flush2DBatch();
+
 	if (!vb || !ib)
 		return;
 
@@ -802,6 +823,10 @@ IRenderTarget *COpenGL3DriverBase::addRenderTarget()
 
 void COpenGL3DriverBase::blitRenderTarget(IRenderTarget *from, IRenderTarget *to)
 {
+	// Blitting changes the framebuffer binding; flush first so the blit is
+	// ordered after everything that was already submitted.
+	flush2DBatch();
+
 	if (Version.Spec == OpenGLSpec::ES && Version.Major < 3) {
 		os::Printer::log("glBlitFramebuffer not supported by OpenGL ES < 3.0", ELL_ERROR);
 		return;
@@ -830,6 +855,9 @@ void COpenGL3DriverBase::drawVertexPrimitiveList(const void *vertices, u32 verte
 		const void *indexList, u32 primitiveCount,
 		E_VERTEX_TYPE vType, scene::E_PRIMITIVE_TYPE pType, E_INDEX_TYPE iType)
 {
+	// 3D draw entry point: pending 2D quads must be submitted first.
+	flush2DBatch();
+
 	if (!primitiveCount || !vertexCount)
 		return;
 
@@ -848,6 +876,9 @@ void COpenGL3DriverBase::draw2DVertexPrimitiveList(const void *vertices, u32 ver
 		const void *indexList, u32 primitiveCount,
 		E_VERTEX_TYPE vType, scene::E_PRIMITIVE_TYPE pType, E_INDEX_TYPE iType)
 {
+	// A direct 2D primitive draw cannot be merged with pending image quads.
+	flush2DBatch();
+
 	if (!primitiveCount || !vertexCount)
 		return;
 
@@ -920,23 +951,57 @@ void COpenGL3DriverBase::draw2DImage(const video::ITexture *texture, const core:
 
 	const video::SColor *const useColor = colors ? colors : temp;
 
-	chooseMaterial2D();
-	if (!setMaterialTexture(0, texture))
+	// Build the batch key. It contains everything that influences the GL state
+	// used by this quad: the texture, the 2D blend/material mode derived from
+	// the colors and the texture alpha flag, and the clip rect. Identical keys
+	// mean the quad can be appended to the pending batch without touching GL
+	// state again.
+	S2DBatchKey key;
+	key.Texture = texture;
+	key.VertexAlpha = useColor[0].getAlpha() < 255 || useColor[1].getAlpha() < 255 ||
+			useColor[2].getAlpha() < 255 || useColor[3].getAlpha() < 255;
+	key.AlphaChannel = useAlphaChannelOfTexture;
+	key.HasClipRect = clipRect != nullptr;
+	if (clipRect)
+		key.ClipRect = *clipRect;
+	key.OverrideMaterial2D = OverrideMaterial2DEnabled;
+	key.Material2DGeneration = Material2DGeneration;
+
+	// An invalid clip rect draws nothing. Do not flush the pending batch for a
+	// draw that never happens (this also matches the old early return).
+	if (clipRect && !clipRect->isValid())
 		return;
 
-	setRenderStates2DMode(useColor[0].getAlpha() < 255 || useColor[1].getAlpha() < 255 ||
-								  useColor[2].getAlpha() < 255 || useColor[3].getAlpha() < 255,
-			true, useAlphaChannelOfTexture);
+	// Only strictly consecutive compatible quads may be merged. Anything else
+	// is submitted as its own draw first, preserving the original order.
+	if (Batch2D.Active && !(Batch2D.Key == key))
+		flush2DBatch();
 
-	const core::dimension2d<u32> &renderTargetSize = getCurrentRenderTargetSize();
-
-	if (clipRect) {
-		if (!clipRect->isValid())
+	if (!Batch2D.Active) {
+		// First quad of a new batch: set up the 2D state exactly once. This is
+		// the same sequence the old per-quad path ran for every single quad.
+		chooseMaterial2D();
+		if (!setMaterialTexture(0, texture))
 			return;
 
-		GL.Enable(GL_SCISSOR_TEST);
-		GL.Scissor(clipRect->UpperLeftCorner.X, renderTargetSize.Height - clipRect->LowerRightCorner.Y,
-				clipRect->getWidth(), clipRect->getHeight());
+		setRenderStates2DMode(key.VertexAlpha, true, key.AlphaChannel);
+
+		const core::dimension2d<u32> &renderTargetSize = getCurrentRenderTargetSize();
+
+		if (clipRect) {
+			GL.Enable(GL_SCISSOR_TEST);
+			GL.Scissor(clipRect->UpperLeftCorner.X, renderTargetSize.Height - clipRect->LowerRightCorner.Y,
+					clipRect->getWidth(), clipRect->getHeight());
+		}
+
+		Batch2D.Key = key;
+		Batch2D.Active = true;
+		Batch2D.ScissorEnabled = (clipRect != nullptr);
+		Batch2D.Vertices.clear();
+		// clear() keeps the capacity, so this only allocates on the first batch
+		// (or after an unusually large one grew the buffer).
+		if (Batch2D.Vertices.capacity() < 1024)
+			Batch2D.Vertices.reserve(1024);
 	}
 
 	f32 left  = (f32)destRect.UpperLeftCorner.X;
@@ -944,24 +1009,23 @@ void COpenGL3DriverBase::draw2DImage(const video::ITexture *texture, const core:
 	f32 down  = (f32)destRect.LowerRightCorner.Y;
 	f32 top   = (f32)destRect.UpperLeftCorner.Y;
 
-	S3DVertex vertices[4];
-	vertices[0] = S3DVertex(left, top, 0, 0, 0, 1, useColor[0], tcoords.UpperLeftCorner.X, tcoords.UpperLeftCorner.Y);
-	vertices[1] = S3DVertex(right, top, 0, 0, 0, 1, useColor[3], tcoords.LowerRightCorner.X, tcoords.UpperLeftCorner.Y);
-	vertices[2] = S3DVertex(right, down, 0, 0, 0, 1, useColor[2], tcoords.LowerRightCorner.X, tcoords.LowerRightCorner.Y);
-	vertices[3] = S3DVertex(left, down, 0, 0, 0, 1, useColor[1], tcoords.UpperLeftCorner.X, tcoords.LowerRightCorner.Y);
+	Batch2D.Vertices.emplace_back(left, top, 0, 0, 0, 1, useColor[0], tcoords.UpperLeftCorner.X, tcoords.UpperLeftCorner.Y);
+	Batch2D.Vertices.emplace_back(right, top, 0, 0, 0, 1, useColor[3], tcoords.LowerRightCorner.X, tcoords.UpperLeftCorner.Y);
+	Batch2D.Vertices.emplace_back(right, down, 0, 0, 0, 1, useColor[2], tcoords.LowerRightCorner.X, tcoords.LowerRightCorner.Y);
+	Batch2D.Vertices.emplace_back(left, down, 0, 0, 0, 1, useColor[1], tcoords.UpperLeftCorner.X, tcoords.LowerRightCorner.Y);
 
-	drawQuad(vt2DImage, vertices);
-
-	if (clipRect)
-		GL.Disable(GL_SCISSOR_TEST);
-
-	TEST_GL_ERROR(this);
+	// Do not let the batch exceed the static QuadIndexVBO's 16-bit index space.
+	if (Batch2D.Vertices.size() >= S2D_MAX_BATCH_QUADS * 4)
+		flush2DBatch();
 }
 
 void COpenGL3DriverBase::draw2DImage(const video::ITexture *texture, u32 layer, bool flip)
 {
 	if (!texture)
 		return;
+
+	// Full-screen 2D image, drawn through drawQuad(); flush pending quads first.
+	flush2DBatch();
 
 	chooseMaterial2D();
 	if (!setMaterialTexture(0, texture))
@@ -999,6 +1063,9 @@ void COpenGL3DriverBase::draw2DImageBatch(const video::ITexture *texture,
 {
 	if (!texture)
 		return;
+
+	// This is its own (already batched) draw; submit pending quads first.
+	flush2DBatch();
 
 	chooseMaterial2D();
 	if (!setMaterialTexture(0, texture))
@@ -1075,6 +1142,10 @@ void COpenGL3DriverBase::draw2DRectangle(SColor color,
 		const core::rect<s32> &position,
 		const core::rect<s32> *clip)
 {
+	// Rectangles are not merged with image quads (different vertex layout and
+	// material state); flush so they are drawn after the pending images.
+	flush2DBatch();
+
 	draw2DRectangle(position, color, color, color, color, clip);
 }
 
@@ -1084,6 +1155,9 @@ void COpenGL3DriverBase::draw2DRectangle(const core::rect<s32> &position,
 		SColor colorLeftDown, SColor colorRightDown,
 		const core::rect<s32> *clip)
 {
+	// See the overload above: this path sets up a different 2D material.
+	flush2DBatch();
+
 	core::rect<s32> pos = position;
 
 	if (clip)
@@ -1119,6 +1193,9 @@ void COpenGL3DriverBase::draw2DRectangle(const core::rect<s32> &position,
 void COpenGL3DriverBase::draw2DLine(const core::position2d<s32> &start,
 		const core::position2d<s32> &end, SColor color)
 {
+	// Lines use vtPrimitive and a no-texture material; flush pending images.
+	flush2DBatch();
+
 	{
 		chooseMaterial2D();
 		setMaterialTexture(0, 0);
@@ -1140,6 +1217,9 @@ void COpenGL3DriverBase::draw2DLine(const core::position2d<s32> &start,
 
 void COpenGL3DriverBase::drawQuad(const VertexType &vertexType, const S3DVertex (&vertices)[4])
 {
+	// Safety net: any immediate quad draw must not overtake pending batch quads.
+	flush2DBatch();
+
 	drawArrays(GL_TRIANGLE_FAN, vertexType, vertices, 4);
 }
 
@@ -1155,6 +1235,61 @@ void COpenGL3DriverBase::drawElements(GLenum primitiveType, const VertexType &ve
 	beginDraw(vertexType, reinterpret_cast<uintptr_t>(vertices));
 	GL.DrawRangeElements(primitiveType, 0, vertexCount - 1, indexCount, GL_UNSIGNED_SHORT, indices);
 	endDraw(vertexType);
+}
+
+void COpenGL3DriverBase::flush2DBatch()
+{
+	if (!Batch2D.Active)
+		return;
+
+	// Deactivate before doing anything else: the draw below must not be able to
+	// re-enter this function and submit the same vertices twice.
+	Batch2D.Active = false;
+
+	const u32 quadCount = static_cast<u32>(Batch2D.Vertices.size() / 4);
+	if (quadCount) {
+		const int vertexCount = static_cast<int>(Batch2D.Vertices.size());
+		const int indexCount = static_cast<int>(quadCount * 6);
+
+		if (!QuadIndexVBO.exists()) {
+			// Extremely defensive fallback: without the shared quad index buffer
+			// draw each quad separately, exactly like the old per-quad path.
+			for (u32 i = 0; i < quadCount; ++i)
+				drawArrays(GL_TRIANGLE_FAN, vt2DImage, Batch2D.Vertices.data() + i * 4, 4);
+		} else {
+			assert(6 * quadCount * sizeof(u16) <= QuadIndexVBO.getSize());
+
+			// Stream the merged vertices through a VBO. If it cannot be created
+			// or uploaded, fall back to the same client-side array path that
+			// draw2DImageBatch() uses (still a single draw call).
+			bool useVbo = uploadHardwareBuffer(Batch2DVertexVBO, Batch2D.Vertices.data(),
+					Batch2D.Vertices.size() * sizeof(S3DVertex), scene::EHM_STREAM)
+					&& Batch2DVertexVBO.exists();
+
+			GL.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, QuadIndexVBO.getName());
+			if (useVbo) {
+				GL.BindBuffer(GL_ARRAY_BUFFER, Batch2DVertexVBO.getName());
+				// With the VBO bound, offset 0 means "start of the buffer".
+				drawElements(GL_TRIANGLES, vt2DImage, nullptr, vertexCount, nullptr, indexCount);
+				GL.BindBuffer(GL_ARRAY_BUFFER, 0);
+			} else {
+				drawElements(GL_TRIANGLES, vt2DImage, Batch2D.Vertices.data(),
+						vertexCount, nullptr, indexCount);
+			}
+			GL.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+
+			TEST_GL_ERROR(this);
+		}
+	}
+
+	// The batch owned the scissor test. Switch it off again, matching the state
+	// the old per-quad path left behind after each draw.
+	if (Batch2D.ScissorEnabled) {
+		GL.Disable(GL_SCISSOR_TEST);
+		Batch2D.ScissorEnabled = false;
+	}
+
+	Batch2D.Vertices.clear();
 }
 
 void COpenGL3DriverBase::drawGeneric(const void *vertices, const void *indexList,
@@ -1257,6 +1392,9 @@ static const core::matrix4 s_texture_flip_matrix = {
 //! Sets a material.
 void COpenGL3DriverBase::setMaterial(const SMaterial &material)
 {
+	// Material changes invalidate the state the pending 2D batch relies on.
+	flush2DBatch();
+
 	Material = material;
 	OverrideMaterial.apply(Material);
 
@@ -1274,6 +1412,16 @@ void COpenGL3DriverBase::setMaterial(const SMaterial &material)
 			);
 		}
 	}
+}
+
+void COpenGL3DriverBase::enableMaterial2D(bool enable)
+{
+	// chooseMaterial2D() reads the override state, so a pending batch must not
+	// span this change. Bumping the generation also invalidates the batch key.
+	flush2DBatch();
+	++Material2DGeneration;
+
+	CNullDriver::enableMaterial2D(enable);
 }
 
 //! prints error if an error happened.
@@ -1336,6 +1484,9 @@ bool COpenGL3DriverBase::testGLError(const char *file, int line)
 
 void COpenGL3DriverBase::setRenderStates3DMode()
 {
+	// Switching to 3D state would invalidate the batch's 2D material/state.
+	flush2DBatch();
+
 	if (LockRenderStateMode)
 		return;
 
@@ -1379,6 +1530,9 @@ void COpenGL3DriverBase::setRenderStates3DMode()
 //! Can be called by an IMaterialRenderer to make its work easier.
 void COpenGL3DriverBase::setBasicRenderStates(const SMaterial &material, const SMaterial &lastmaterial, bool resetAllRenderStates)
 {
+	// Low-level render state change; anything pending has to be drawn first.
+	flush2DBatch();
+
 	// ZBuffer
 	switch (material.ZBuffer) {
 	case ECFN_DISABLED:
@@ -1535,6 +1689,9 @@ void COpenGL3DriverBase::setBasicRenderStates(const SMaterial &material, const S
 //! Compare in SMaterial doesn't check texture parameters, so we should call this on each OnRender call.
 void COpenGL3DriverBase::setTextureRenderStates(const SMaterial &material, bool resetAllRenderstates)
 {
+	// Texture parameters are part of the state a 2D batch depends on.
+	flush2DBatch();
+
 	// Set textures to TU/TIU and apply filters to them
 
 	for (s32 i = Feature.MaxTextureUnits - 1; i >= 0; --i) {
@@ -1706,6 +1863,9 @@ const char *COpenGL3DriverBase::getName() const
 
 void COpenGL3DriverBase::setViewPort(const core::rect<s32> &area)
 {
+	// Viewport changes affect rasterization; submit pending quads first.
+	flush2DBatch();
+
 	core::rect<s32> vp = area;
 	core::rect<s32> rendert(0, 0, getCurrentRenderTargetSize().Width, getCurrentRenderTargetSize().Height);
 	vp.clipAgainst(rendert);
@@ -1718,6 +1878,9 @@ void COpenGL3DriverBase::setViewPort(const core::rect<s32> &area)
 
 void COpenGL3DriverBase::setViewPortRaw(u32 width, u32 height)
 {
+	// See setViewPort(): a viewport change must not be reordered past quads.
+	flush2DBatch();
+
 	CacheHandler->setViewport(0, 0, width, height);
 	ViewPort = core::recti(0, 0, width, height);
 }
@@ -1739,6 +1902,10 @@ void COpenGL3DriverBase::draw3DLine(const core::vector3df &start,
 //! the window was resized.
 void COpenGL3DriverBase::OnResize(const core::dimension2d<u32> &size)
 {
+	// The 2D projection is derived from the render target size; never carry a
+	// batch across a resize.
+	flush2DBatch();
+
 	CNullDriver::OnResize(size);
 	CacheHandler->setViewport(0, 0, size.Width, size.Height);
 	Transformation3DChanged = true;
@@ -1886,6 +2053,10 @@ SDriverLimits COpenGL3DriverBase::getLimits() const
 
 bool COpenGL3DriverBase::setRenderTargetEx(IRenderTarget *target, u16 clearFlag, SColor clearColor, f32 clearDepth, u8 clearStencil)
 {
+	// A different framebuffer has different size/scissor semantics; flush the
+	// batch into the currently bound target before switching.
+	flush2DBatch();
+
 	if (target && target->getDriverType() != getDriverType()) {
 		os::Printer::log("Fatal Error: Tried to set a render target not owned by OpenGL 3 driver.", ELL_ERROR);
 		return false;
@@ -1934,6 +2105,9 @@ bool COpenGL3DriverBase::setRenderTargetEx(IRenderTarget *target, u16 clearFlag,
 
 void COpenGL3DriverBase::clearBuffers(u16 flag, SColor color, f32 depth, u8 stencil)
 {
+	// A clear is a hard ordering barrier (also reached via beginScene()).
+	flush2DBatch();
+
 	GLbitfield mask = 0;
 	u8 colorMask = 0;
 	bool depthMask = false;
@@ -1971,6 +2145,9 @@ void COpenGL3DriverBase::clearBuffers(u16 flag, SColor color, f32 depth, u8 sten
 
 IImage *COpenGL3DriverBase::createScreenShot()
 {
+	// The screenshot must contain every draw submitted so far.
+	flush2DBatch();
+
 	GLint internalformat = GL_RGBA;
 	GLint type = GL_UNSIGNED_BYTE;
 	// We could check GL_IMPLEMENTATION_COLOR_READ_* to discover the preferred
@@ -2037,6 +2214,10 @@ IImage *COpenGL3DriverBase::createScreenShot()
 
 void COpenGL3DriverBase::removeTexture(ITexture *texture)
 {
+	// Never let a pending batch reference a texture whose GL object is about to
+	// disappear (it only references it for state, but draw order matters too).
+	flush2DBatch();
+
 	CacheHandler->getTextureCache().remove(texture);
 	CNullDriver::removeTexture(texture);
 }
