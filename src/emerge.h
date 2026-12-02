@@ -172,6 +172,19 @@ public:
 		bool allow_generate,
 		bool ignore_queue_limits=false);
 
+	/// Hint for the emerge threads: process blocks requested by this peer near
+	/// @p pos (block coordinates) first. Called from the server thread; this
+	/// only changes the order in which already-queued blocks are generated,
+	/// never which blocks are generated.
+	void setPriorityPos(session_t peer_id, const v3s16 &pos);
+
+	/// Cancel generation requests from @p peer_id for blocks farther than
+	/// @p max_dist (Chebyshev, in blocks) from @p center. Used when a player
+	/// moves far away so that the emerge threads work on the new surroundings
+	/// instead of stale requests. Only requests without completion callbacks
+	/// are cancelled.
+	void cancelBlocksFarFrom(session_t peer_id, const v3s16 &center, s32 max_dist);
+
 	bool enqueueBlockEmergeEx(
 		v3s16 blockpos,
 		session_t peer_id,
@@ -206,6 +219,9 @@ private:
 	std::mutex m_queue_mutex;
 	std::unordered_map<v3s16, BlockEmergeData> m_blocks_enqueued;
 	std::unordered_map<session_t, u32> m_peer_queue_count;
+	// Per-peer position near which that peer's queued blocks should be
+	// generated first. Guarded by m_queue_mutex.
+	std::unordered_map<session_t, v3s16> m_priority_pos;
 
 	u32 m_qlimit_total;
 	u32 m_qlimit_diskonly;

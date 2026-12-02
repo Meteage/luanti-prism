@@ -6,8 +6,11 @@
 
 #include "emerge_internal.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
+#include <unordered_set>
 #include "config.h"
 #include "constants.h"
 #include "irrlicht_changes/printing.h"
@@ -326,6 +329,52 @@ size_t EmergeManager::getQueueSize()
 	return m_blocks_enqueued.size();
 }
 
+
+void EmergeManager::setPriorityPos(session_t peer_id, const v3s16 &pos)
+{
+	MutexAutoLock queuelock(m_queue_mutex);
+	m_priority_pos[peer_id] = pos;
+}
+
+
+void EmergeManager::cancelBlocksFarFrom(session_t peer_id, const v3s16 &center,
+		s32 max_dist)
+{
+	MutexAutoLock queuelock(m_queue_mutex);
+
+	std::unordered_set<v3s16> drop;
+	auto &count = m_peer_queue_count[peer_id];
+	for (auto it = m_blocks_enqueued.begin(); it != m_blocks_enqueued.end(); ) {
+		const BlockEmergeData &bedata = it->second;
+		if (bedata.peer_requested != peer_id || !bedata.callbacks.empty()) {
+			++it;
+			continue;
+		}
+		v3s16 d = it->first - center;
+		s32 dist = std::max(std::abs((s32)d.X),
+				std::max(std::abs((s32)d.Y), std::abs((s32)d.Z)));
+		if (dist > max_dist) {
+			drop.insert(it->first);
+			if (count > 0)
+				count--;
+			it = m_blocks_enqueued.erase(it);
+		} else {
+			++it;
+		}
+	}
+
+	if (drop.empty())
+		return;
+
+	// Remove the cancelled blocks from the per-thread queues as well.
+	for (EmergeThread *thread : m_threads) {
+		auto &queue = thread->m_block_queue;
+		queue.erase(std::remove_if(queue.begin(), queue.end(),
+				[&] (const v3s16 &p) { return drop.count(p) != 0; }),
+				queue.end());
+	}
+}
+
 bool EmergeManager::isBlockInQueue(v3s16 pos)
 {
 	MutexAutoLock queuelock(m_queue_mutex);
@@ -488,7 +537,7 @@ void EmergeThread::signal()
 
 bool EmergeThread::pushBlock(v3s16 pos)
 {
-	m_block_queue.push(pos);
+	m_block_queue.push_back(pos);
 	return true;
 }
 
@@ -502,7 +551,7 @@ void EmergeThread::cancelPendingItems()
 		v3s16 pos;
 
 		pos = m_block_queue.front();
-		m_block_queue.pop();
+		m_block_queue.pop_front();
 
 		m_emerge->popBlockEmergeData(pos, &bedata);
 
@@ -535,8 +584,32 @@ bool EmergeThread::popBlockEmerge(v3s16 *pos, BlockEmergeData *bedata)
 	if (m_block_queue.empty())
 		return false;
 
-	*pos = m_block_queue.front();
-	m_block_queue.pop();
+	// Generate the block nearest to the player that requested it first. The
+	// queue is filled in distance order, but after a player moves part of it is
+	// stale; picking the closest entry keeps the compute where players are
+	// looking. Blocks not requested by a client (e.g. active blocks) keep
+	// priority.
+	auto best = m_block_queue.begin();
+	s32 best_dist = -1;
+	for (auto it = m_block_queue.begin(); it != m_block_queue.end(); ++it) {
+		s32 dist = 0;
+		auto entry = m_emerge->m_blocks_enqueued.find(*it);
+		if (entry != m_emerge->m_blocks_enqueued.end()) {
+			auto prio = m_emerge->m_priority_pos.find(entry->second.peer_requested);
+			if (prio != m_emerge->m_priority_pos.end()) {
+				v3s16 d = *it - prio->second;
+				dist = std::max(std::abs((s32)d.X),
+						std::max(std::abs((s32)d.Y), std::abs((s32)d.Z)));
+			}
+		}
+		if (best_dist < 0 || dist < best_dist) {
+			best = it;
+			best_dist = dist;
+		}
+	}
+
+	*pos = *best;
+	m_block_queue.erase(best);
 
 	m_emerge->popBlockEmergeData(*pos, bedata);
 

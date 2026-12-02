@@ -580,7 +580,7 @@ void set_default_settings()
 	settings->setDefault("max_simultaneous_block_sends_per_client", "20");
 	settings->setDefault("emergequeue_limit_diskonly", "32");
 	settings->setDefault("emergequeue_limit_generate", "32");
-	settings->setDefault("max_block_generate_distance", "5");
+	settings->setDefault("max_block_generate_distance", "6");
 	settings->setDefault("sqlite_synchronous", "1");
 	settings->setDefault("server_map_save_interval", "15");
 	settings->setDefault("server_map_save_max_blocks", "128");

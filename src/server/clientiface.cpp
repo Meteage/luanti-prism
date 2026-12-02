@@ -100,9 +100,6 @@ void RemoteClient::GetNextBlocks (
 		m_nearest_unsent_d = 0;
 	}
 
-	if (m_nothing_to_send_pause_timer >= 0)
-		return;
-
 	RemotePlayer *player = env->getPlayer(peer_id);
 	// This can happen sometimes; clients and players are not in perfect sync.
 	if (!player)
@@ -131,6 +128,18 @@ void RemoteClient::GetNextBlocks (
 	v3s16 center_nodepos = floatToInt(playerpos_predicted, BS);
 
 	v3s16 center = getNodeBlockPos(center_nodepos);
+
+	/*
+		Pause the scan for a while when there is nothing (left) to send, to
+		avoid scanning the whole view range every step. Do not let that pause
+		delay loading when the player has moved into a different block: the
+		blocks around the new position have to be requested right away.
+	*/
+	if (m_nothing_to_send_pause_timer >= 0) {
+		if (m_last_center == center)
+			return;
+		m_nothing_to_send_pause_timer = 0;
+	}
 
 	// Camera position and direction
 	v3f camera_pos = sao->getEyePosition();
@@ -185,6 +194,10 @@ void RemoteClient::GetNextBlocks (
 		m_nearest_unsent_d = 0;
 		m_last_center = center;
 		m_map_send_completion_timer = 0.0f;
+		// Drop generation requests that are now out of range so the emerge
+		// threads work on the surroundings of the new position instead of
+		// finishing stale blocks from where the player was before.
+		emerge->cancelBlocksFarFrom(peer_id, center, std::max<s16>(1, wanted_range));
 	}
 	// reset the unsent distance if the view angle has changed more that 10% of the fov
 	// (this matches isBlockInSight which allows for an extra 10%)
@@ -241,6 +254,13 @@ void RemoteClient::GetNextBlocks (
 	//bool queue_is_full = false;
 
 	const v3s16 cam_pos_nodes = floatToInt(camera_pos, BS);
+
+	// Tell the emerge threads where this player currently is, so that queued
+	// blocks near the camera are generated before stale ones far behind.
+	emerge->setPriorityPos(peer_id, v3s16(
+			cam_pos_nodes.X / MAP_BLOCKSIZE,
+			cam_pos_nodes.Y / MAP_BLOCKSIZE,
+			cam_pos_nodes.Z / MAP_BLOCKSIZE));
 
 	// Calculate FOV attributes here, once per call
 	// see numeric.h for details
