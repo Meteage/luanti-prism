@@ -4,6 +4,8 @@
 
 #include "servermap.h"
 
+#include <algorithm>
+
 #include "map.h"
 #include "mapsector.h"
 #include "filesys.h"
@@ -505,6 +507,67 @@ void ServerMap::reportMetrics(u64 save_time_us, u32 saved_blocks, u32 all_blocks
 	m_loaded_blocks_gauge->set(all_blocks);
 	m_save_time_counter->increment(save_time_us);
 	m_save_count_counter->increment(saved_blocks);
+}
+
+bool ServerMap::saveIncremental(ModifiedState save_level, u32 max_blocks, u64 max_time_us)
+{
+	if (!m_map_saving_enabled)
+		return false;
+
+	const u64 start_time = porting::getTimeUs();
+
+	// Write map metadata if it changed (rare, and cheap when unchanged).
+	if (m_map_metadata_changed && settings_mgr.saveMapMeta())
+		m_map_metadata_changed = false;
+
+	// Collect the dirty blocks. Scanning is cheap (only pointers are copied),
+	// and because the caller holds the environment lock the set cannot change
+	// underneath us.
+	std::vector<MapBlock *> dirty;
+	u32 block_count_all = 0;
+	for (auto &sector_it : m_sectors) {
+		MapSector *sector = sector_it.second;
+
+		MapBlockVect blocks;
+		sector->getBlocks(blocks);
+
+		block_count_all += blocks.size();
+		for (MapBlock *block : blocks) {
+			if (block->getModified() >= (u32)save_level)
+				dirty.push_back(block);
+		}
+	}
+
+	if (dirty.empty())
+		return false;
+
+	// Deterministic order so that a constant stream of changes in one area
+	// cannot starve other blocks indefinitely.
+	std::sort(dirty.begin(), dirty.end(), [](MapBlock *a, MapBlock *b) {
+		return a->getPos() < b->getPos();
+	});
+
+	bool save_started = false;
+	u32 saved = 0;
+	for (MapBlock *block : dirty) {
+		if (saved > 0 && (saved >= max_blocks ||
+				porting::getTimeUs() - start_time >= max_time_us))
+			break;
+
+		if (!save_started) {
+			beginSave();
+			save_started = true;
+		}
+		saveBlock(block);
+		saved++;
+	}
+
+	if (save_started)
+		endSave();
+
+	reportMetrics(porting::getTimeUs() - start_time, saved, block_count_all);
+
+	return saved < dirty.size();
 }
 
 void ServerMap::save(ModifiedState save_level)

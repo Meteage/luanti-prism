@@ -705,6 +705,8 @@ private:
 	float m_masterserver_timer = 0.0f;
 	float m_emergethread_trigger_timer = 0.0f;
 	float m_savemap_timer = 0.0f;
+	// Set when a periodic map save is spread over multiple server steps
+	bool m_map_save_pending = false;
 	IntervalLimiter m_map_timer_and_unload_interval;
 	IntervalLimiter m_max_lag_decrease;
 

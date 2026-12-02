@@ -110,6 +110,14 @@ public:
 	void endSave() override;
 
 	void save(ModifiedState save_level) override;
+
+	/// Save a bounded amount of modified blocks.
+	/// Stops after max_blocks blocks or max_time_us microseconds, whichever
+	/// comes first (at least one block is saved when there is work to do).
+	/// @return true if there are probably more modified blocks left, so the
+	/// caller should call this again on a following server step.
+	bool saveIncremental(ModifiedState save_level, u32 max_blocks, u64 max_time_us) override;
+
 	void listAllLoadableBlocks(std::vector<v3s16> &dst);
 	void listAllLoadedBlocks(std::vector<v3s16> &dst);
 

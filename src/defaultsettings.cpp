@@ -488,6 +488,8 @@ void set_default_settings()
 	settings->setDefault("server_unload_unused_data_timeout", "29");
 	settings->setDefault("max_objects_per_block", "256");
 	settings->setDefault("server_map_save_interval", "5.3");
+	settings->setDefault("server_map_save_max_blocks", "128");
+	settings->setDefault("server_map_save_max_time_ms", "2.0");
 	settings->setDefault("chat_message_max_size", "500");
 	settings->setDefault("chat_message_limit_per_10sec", "8.0");
 	settings->setDefault("chat_message_limit_trigger_kick", "50");
@@ -581,6 +583,8 @@ void set_default_settings()
 	settings->setDefault("max_block_generate_distance", "5");
 	settings->setDefault("sqlite_synchronous", "1");
 	settings->setDefault("server_map_save_interval", "15");
+	settings->setDefault("server_map_save_max_blocks", "128");
+	settings->setDefault("server_map_save_max_time_ms", "2.0");
 	settings->setDefault("client_mapblock_limit", "2200"); // about 35 MB
 	settings->setDefault("active_block_range", "3");
 	settings->setDefault("viewing_range", "80");

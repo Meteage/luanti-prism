@@ -169,6 +169,16 @@ public:
 
 	virtual void save(ModifiedState save_level) { FATAL_ERROR("FIXME"); }
 
+	/// Save a bounded amount of modified data.
+	/// @return true if there is more work left to do.
+	/// The default implementation saves everything at once.
+	virtual bool saveIncremental(ModifiedState save_level, u32 max_blocks,
+			u64 max_time_us)
+	{
+		save(save_level);
+		return false;
+	}
+
 	/*
 		Return true unless the map definitely cannot save blocks.
 	*/

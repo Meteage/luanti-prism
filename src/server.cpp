@@ -1118,25 +1118,38 @@ void Server::AsyncRunStep(float dtime, bool initial_step)
 		counter += dtime;
 		static thread_local const float save_interval =
 			g_settings->getFloat("server_map_save_interval");
-		if (counter >= save_interval) {
-			counter = 0.0;
+		static thread_local const u32 save_max_blocks =
+			g_settings->getU32("server_map_save_max_blocks");
+		static thread_local const u64 save_max_time_us = (u64)(
+			std::max(0.0f, g_settings->getFloat("server_map_save_max_time_ms")) * 1000.0f);
+
+		const bool save_due = counter >= save_interval;
+		if (save_due)
+			counter = 0.0f;
+
+		if (save_due || m_map_save_pending) {
 			EnvAutoLock lock(this);
 
 			ScopeProfiler sp(g_profiler, "Server: map saving (sum)");
 
-			// Save ban file
-			if (m_banmanager->isModified()) {
-				m_banmanager->save();
+			if (save_due) {
+				// Save ban file
+				if (m_banmanager->isModified()) {
+					m_banmanager->save();
+				}
+
+				// Save players
+				m_env->saveLoadedPlayers();
+
+				// Save environment metadata
+				m_env->saveMeta();
 			}
 
-			// Save changed parts of map
-			m_env->getMap().save(MOD_STATE_WRITE_NEEDED);
-
-			// Save players
-			m_env->saveLoadedPlayers();
-
-			// Save environment metadata
-			m_env->saveMeta();
+			// Save changed parts of map. This is bounded by a block count and a
+			// time budget so that a large backlog cannot stall the server; the
+			// remainder is finished on the following steps.
+			m_map_save_pending = m_env->getMap().saveIncremental(
+					MOD_STATE_WRITE_NEEDED, save_max_blocks, save_max_time_us);
 		}
 	}
 
