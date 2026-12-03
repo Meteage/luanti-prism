@@ -58,14 +58,19 @@ shaderpacks/example/
 └── vignette.frag
 ```
 
-The built-in example is installed in `<share>/client/shaderpacks/example`.
-Material-only examples are installed in
-`<share>/client/shaderpacks/waterglow` (water-only),
-`<share>/client/shaderpacks/rimlight` (all nodes; useful for testing on land),
-`<share>/client/shaderpacks/entityrim` (entities, players and wielded items;
-useful for testing the object hook) and `<share>/client/shaderpacks/terrainfull`
-(a full copy of the nodes shader with a warm tint). Copy one to
-`<user>/shaderpacks/` to modify it.
+The built-in examples are installed in
+`<share>/client/shaderpacks/`:
+
+- `example`: post-processing tint and vignette.
+- `waterglow`: water-only Fresnel rim light and sparkle.
+- `rimlight`: all nodes; useful for testing the node hook on land.
+- `entityrim`: entities, players and wielded items; useful for testing the
+  object hook.
+- `terrainfull`: a full copy of the nodes shader with a warm tint.
+- `goldenhour`: a showcase pack combining a cinematic post grade, matching
+  node/object rim light, and adjustable uniforms.
+
+Copy one to `<user>/shaderpacks/` to modify it.
 
 `waterglow` has no passes:
 
@@ -232,6 +237,31 @@ col.rgb = mix(col.rgb, col.rgb * vec3(1.22, 1.0, 0.68), 0.5);
 ```
 
 It has no passes, so it works with `enable_post_processing` both on and off.
+
+### Showcase pack: goldenhour
+
+`goldenhour` combines all three material features with a post pass:
+
+```ini
+passes = grade
+grade.vertex = screen.vert
+grade.fragment = grade.frag
+grade.uniform.strength = 0.85
+
+nodes.fragment_hook = nodes.frag
+nodes.uniform.warmth = 0.35
+nodes.uniform.rim = 0.22
+
+objects.fragment_hook = objects.frag
+objects.uniform.warmth = 0.40
+objects.uniform.rim = 0.28
+```
+
+The grade pass adds a cool-shadow/warm-highlight split, gentle contrast,
+saturation and a vignette. The node and object hooks add a matching warm rim
+based on the view angle, and their strength is controlled from `pack.conf`
+without editing GLSL. It works with `enable_post_processing` both on and off;
+the screenshot comparison is `ui/goldenhour-showcase.png`.
 
 ## Material hooks
 
