@@ -3743,6 +3743,13 @@ void Game::drawScene(ProfilerGraph *graph, RunStats *stats)
 			img->drop();
 		}
 		m_screenshot_timer = 20.0f;
+
+		// The frame above was deliberately rendered without HUD/hand/crosshair
+		// for the thumbnail. Redraw it normally so the frame that is actually
+		// presented does not visibly lose the whole GUI.
+		this->m_rendering_engine->draw_scene(sky_color,
+				this->m_game_ui->m_flags.show_hud,
+				draw_wield_tool, draw_crosshair);
 	}
 
 	/*
