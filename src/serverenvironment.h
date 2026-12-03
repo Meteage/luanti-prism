@@ -423,6 +423,21 @@ private:
 	float m_cache_abm_interval;
 	float m_cache_nodetimer_interval;
 	float m_cache_abm_time_budget;
+	// Maximum time spent running ABMs per server step (seconds). The pass is
+	// spread over multiple steps so that a large active block set does not
+	// stall the server.
+	float m_cache_abm_step_time_budget;
+
+	// State of an ABM pass that is spread over multiple server steps.
+	std::vector<v3s16> m_abm_pass_blocks;
+	std::unique_ptr<ABMHandler> m_abm_pass_handler;
+	size_t m_abm_pass_index = 0;
+	bool m_abm_pass_active = false;
+	u64 m_abm_pass_work_us = 0;
+	u32 m_abm_pass_max_us = 0;
+	int m_abm_pass_blocks_scanned = 0;
+	int m_abm_pass_abms_run = 0;
+	int m_abm_pass_blocks_cached = 0;
 
 	// peer_ids in here should be unique, except that there may be many 0s
 	std::vector<RemotePlayer*> m_players;

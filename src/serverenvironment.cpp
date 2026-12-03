@@ -189,6 +189,8 @@ ServerEnvironment::ServerEnvironment(std::unique_ptr<ServerMap> map,
 	m_cache_abm_interval = rangelim(g_settings->getFloat("abm_interval"), 0.1f, 30);
 	m_cache_nodetimer_interval = rangelim(g_settings->getFloat("nodetimer_interval"), 0.1f, 1);
 	m_cache_abm_time_budget = g_settings->getFloat("abm_time_budget");
+	m_cache_abm_step_time_budget = rangelim(
+			g_settings->getFloat("abm_step_time_budget"), 0.001f, 1.0f);
 
 	m_step_time_counter = mb->addCounter(
 		"minetest_env_step_time", "Time spent in environment step (in microseconds)");
@@ -1001,59 +1003,90 @@ void ServerEnvironment::step(float dtime)
 		}
 	}
 
-	if (m_active_block_modifier_interval.step(dtime, m_cache_abm_interval)) {
-		ScopeProfiler sp(g_profiler, "SEnv: modify in blocks avg per interval", SPT_AVG);
-		TimeTaker timer("modify in active blocks per interval");
-
+	/*
+		Run ActiveBlockModifiers in slices: a whole pass can take hundreds of
+		milliseconds with large mods, which would stall the server (and delay
+		things like player input) once per interval. Instead each server step
+		processes a small slice and the rest continues on the following steps.
+	*/
+	if (m_active_block_modifier_interval.step(dtime, m_cache_abm_interval) &&
+			!m_abm_pass_active) {
 		// Shuffle to prevent persistent artifacts of ordering
 		std::shuffle(m_abms.begin(), m_abms.end(), MyRandGenerator());
 
-		// Initialize handling of ActiveBlockModifiers
-		// TODO: reinitializing this state every time is probably not efficient?
-		ABMHandler abmhandler(m_abms, m_cache_abm_interval, this, true);
-
-		int blocks_scanned = 0;
-		int abms_run = 0;
-		int blocks_cached = 0;
-
-		std::vector<v3s16> output(m_active_blocks.m_abm_list.size());
-
 		// Shuffle the active blocks so that each block gets an equal chance
 		// of having its ABMs run.
-		std::copy(m_active_blocks.m_abm_list.begin(), m_active_blocks.m_abm_list.end(), output.begin());
-		std::shuffle(output.begin(), output.end(), MyRandGenerator());
+		m_abm_pass_blocks.assign(m_active_blocks.m_abm_list.begin(),
+				m_active_blocks.m_abm_list.end());
+		std::shuffle(m_abm_pass_blocks.begin(), m_abm_pass_blocks.end(),
+				MyRandGenerator());
 
-		int i = 0;
-		// determine the time budget for ABMs
-		u32 max_time_ms = m_cache_abm_interval * 1000 * m_cache_abm_time_budget;
-		for (const v3s16 &p : output) {
+		m_abm_pass_index = 0;
+		m_abm_pass_blocks_scanned = 0;
+		m_abm_pass_abms_run = 0;
+		m_abm_pass_blocks_cached = 0;
+		m_abm_pass_work_us = 0;
+		m_abm_pass_max_us = (u32)(m_cache_abm_interval * 1000.0f *
+				m_cache_abm_time_budget * 1000.0f);
+		// Constructed once per pass: it advances the per-ABM timers, so it
+		// must not be re-created for every slice.
+		m_abm_pass_handler = std::make_unique<ABMHandler>(
+				m_abms, m_cache_abm_interval, this, true);
+		m_abm_pass_active = !m_abm_pass_blocks.empty();
+		if (!m_abm_pass_active)
+			m_abm_pass_handler.reset();
+	}
+
+	if (m_abm_pass_active) {
+		ScopeProfiler sp(g_profiler, "SEnv: modify in blocks avg per interval", SPT_AVG);
+
+		const u64 slice_start_us = porting::getTimeUs();
+		u64 last_us = slice_start_us;
+		const u64 slice_budget_us = (u64)(m_cache_abm_step_time_budget * 1e6f);
+		bool budget_exhausted = false;
+
+		while (m_abm_pass_index < m_abm_pass_blocks.size()) {
+			const v3s16 p = m_abm_pass_blocks[m_abm_pass_index++];
 			MapBlock *block = m_map->getBlockNoCreateNoEx(p);
-			if (!block)
-				continue;
+			if (block) {
+				// Set current time as timestamp
+				block->setTimestampNoChangedFlag(m_game_time);
 
-			i++;
+				/* Handle ActiveBlockModifiers */
+				m_abm_pass_handler->apply(block, m_abm_pass_blocks_scanned,
+						m_abm_pass_abms_run, m_abm_pass_blocks_cached);
+			}
 
-			// Set current time as timestamp
-			block->setTimestampNoChangedFlag(m_game_time);
-
-			/* Handle ActiveBlockModifiers */
-			abmhandler.apply(block, blocks_scanned, abms_run, blocks_cached);
-
-			u32 time_ms = timer.getTimerTime();
-
-			if (time_ms > max_time_ms) {
-				warningstream << "active block modifiers took "
-					  << time_ms << "ms (processed " << i << " of "
-					  << output.size() << " active blocks)" << std::endl;
+			const u64 now_us = porting::getTimeUs();
+			m_abm_pass_work_us += now_us - last_us;
+			last_us = now_us;
+			if (m_abm_pass_work_us >= m_abm_pass_max_us) {
+				// Whole-pass budget (abm_time_budget) used up: stop here, like
+				// the old single-shot implementation did.
+				budget_exhausted = true;
 				break;
 			}
+			if (now_us - slice_start_us >= slice_budget_us)
+				break; // continue on the next server step
 		}
-		g_profiler->avg("ServerEnv: active blocks", m_active_blocks.m_abm_list.size());
-		g_profiler->avg("ServerEnv: active blocks cached", blocks_cached);
-		g_profiler->avg("ServerEnv: active blocks scanned for ABMs", blocks_scanned);
-		g_profiler->avg("ServerEnv: ABMs run", abms_run);
 
-		timer.stop(true);
+		if (budget_exhausted || m_abm_pass_index >= m_abm_pass_blocks.size()) {
+			if (budget_exhausted) {
+				warningstream << "active block modifiers took "
+						<< m_abm_pass_work_us / 1000
+						<< "ms (processed " << m_abm_pass_index << " of "
+						<< m_abm_pass_blocks.size() << " active blocks)" << std::endl;
+			}
+
+			g_profiler->avg("ServerEnv: active blocks", m_active_blocks.m_abm_list.size());
+			g_profiler->avg("ServerEnv: active blocks cached", m_abm_pass_blocks_cached);
+			g_profiler->avg("ServerEnv: active blocks scanned for ABMs", m_abm_pass_blocks_scanned);
+			g_profiler->avg("ServerEnv: ABMs run", m_abm_pass_abms_run);
+
+			m_abm_pass_active = false;
+			m_abm_pass_blocks.clear();
+			m_abm_pass_handler.reset();
+		}
 	}
 
 	/*
