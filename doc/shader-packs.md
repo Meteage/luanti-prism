@@ -1,9 +1,10 @@
 # Shader packs
 
 Shader packs add custom post-processing passes to the built-in
-post-processing chain and/or a material hook to the nodes or object fragment
+post-processing chain and/or material effects to the nodes or object fragment
 shader. They are written in GLSL and implemented in C++, so there are no Lua
-callbacks in the render path.
+callbacks in the render path. Material effects can be a GLSL hook, constants
+from `pack.conf` (`nodes.uniform.*` / `objects.uniform.*`), or both.
 
 Post-processing passes can run in two modes:
 
@@ -12,9 +13,9 @@ Post-processing passes can run in two modes:
 - with `enable_post_processing = false`, only the pack passes run. This is
   cheaper and lets you use a pack without the built-in effects.
 
-Material hooks are independent of these modes and work with
-`enable_post_processing` both on and off. A pack may have passes, one or both
-material hooks, or any combination of these.
+Material hooks and material uniforms are independent of these modes and work
+with `enable_post_processing` both on and off. A pack may have passes, one or
+both material hooks, material uniforms, or any combination of these.
 
 ```ini
 enable_post_processing = true
@@ -99,11 +100,18 @@ vignette.uniform.strength = 0.7
 
 - `passes`: optional comma-separated list of pass names, executed in order.
   A pack must have passes, a material hook (`nodes.fragment_hook` and/or
-  `objects.fragment_hook`), or both.
+  `objects.fragment_hook`), or a material uniform
+  (`nodes.uniform.*` and/or `objects.uniform.*`).
 - `nodes.fragment_hook`: optional GLSL file name inside the pack directory.
   See [Material hooks](#material-hooks) below.
 - `objects.fragment_hook`: optional GLSL file name inside the pack directory
   for the object shader. See [Material hooks](#material-hooks) below.
+- `nodes.uniform.<name>`, `objects.uniform.<name>`: optional material
+  constants. The value is exposed to the nodes or object shader as
+  `u_<name>`. Supported types are detected from the value text: float (`0.7`),
+  int (`4`), bool (`true`), vec3 (`1.0, 0.8, 0.6`) and vec4 (`1, 0.8, 0.6, 1`).
+  Parentheses around vectors are allowed. See
+  [Material uniforms](#material-uniforms) below.
 - `<pass>.vertex`, `<pass>.fragment`: shader file names inside the pack
   directory. Both are required.
 - `<pass>.scale`: output size relative to the screen, from `0.25` to `1.0`.
@@ -198,21 +206,65 @@ waterglow example only touches water:
 The `entityrim` example uses only the object hook to add a warm rim light:
 
 ```glsl
+uniform float u_strength;
+
 vec3 hook_view_dir = normalize(cameraPosition - (worldPosition + cameraOffset));
 float hook_facing = clamp(abs(dot(normalize(vNormal), hook_view_dir)), 0.0, 1.0);
 float hook_rim = pow(1.0 - hook_facing, 1.5);
-col.rgb += dayLight * vec3(1.0, 0.45, 0.15) * 0.8 * hook_rim;
+col.rgb += dayLight * vec3(1.0, 0.45, 0.15) * u_strength * hook_rim;
 ```
+
+A hook may declare the uniforms it uses with simple top-level lines such as
+`uniform float u_strength;`. Because the snippet is inserted inside `main()`,
+where GLSL does not allow uniform declarations, the loader moves these lines to
+global scope immediately before `main()`. Place them outside preprocessor
+conditionals.
 
 Each hook is validated at pack load by compiling a representative variant: a
 water node variant for the nodes hook and a basic object variant for the
-object hook. The cached shader variants are then rebuilt once for all hooks,
-even when both are configured. If a snippet is missing, its marker cannot be
-found, or compilation fails, that hook logs a warning and its built-in shader
-is restored. If the combined rebuild fails, all hooks are restored and the
-built-in shaders are rebuilt again. Only the material hooks are disabled:
-post-processing passes from the same pack still work. A pack with neither
-usable passes nor a working material hook is rejected.
+object hook. The cached shader variants are then rebuilt once for all hooks and
+material uniforms, even when both hooks are configured. If a snippet is
+missing, its marker cannot be found, or compilation fails, that hook logs a
+warning and its built-in shader is restored. If the combined rebuild fails, all
+hooks are restored, material uniforms are cleared, and the built-in shaders are
+rebuilt again. Only the material effects are disabled: post-processing passes
+from the same pack still work. A pack with no usable passes, material hook or
+material uniform is rejected.
+
+## Material uniforms
+
+Material uniforms pass constants from `pack.conf` into the nodes and/or object
+shader. The shader declares the constant as `u_<name>` and reads it like any
+other uniform; the value can then be changed without editing the GLSL source.
+
+```ini
+nodes.uniform.strength = 0.45
+objects.uniform.strength = 0.8
+```
+
+The names are exposed as `u_strength` in the corresponding fragment shader:
+
+```glsl
+uniform float u_strength;
+```
+
+- `nodes.uniform.<name>` applies to the nodes shader (blocks, plants, leaves
+  and water). `objects.uniform.<name>` applies to the object shader (entities,
+  players and wielded items).
+- `<name>` must be non-empty. The GLSL uniform name is `u_<name>`.
+- Supported types are float (`0.7`), int (`4`), bool (`true`), vec3
+  (`1.0, 0.8, 0.6`) and vec4 (`1, 0.8, 0.6, 1`). Parentheses around vectors are
+  allowed, exactly as for pass uniforms.
+- A material uniform may be used with a material hook, without one, or
+  together with passes. A pack may consist only of material uniforms.
+- Values take effect when the pack is loaded: after entering a world, or when
+  the material shaders are rebuilt. Editing `pack.conf` does not affect a
+  running world; re-enter the world to apply the new values.
+- Setters cache each uniform location once and only issue the uniform calls per
+  frame, so there is no per-frame string construction or allocation. A
+  uniform that the shader does not declare is ignored.
+- An empty or invalid value logs a warning and rejects the pack. The built-in
+  shaders remain active and the normal pipeline is used.
 
 ## Available uniforms
 
@@ -265,11 +317,12 @@ void main(void)
 ## Performance
 
 - Packs are parsed and compiled once when the render pipeline is created.
-  Material hooks regenerate the cached shader variants once at that point
-  (a single rebuild even when both hooks are configured), so they can add a
-  short delay when entering a world.
-- Each pass is a single full-screen draw. There is no per-frame allocation
-  and no Lua involvement.
+  Material hooks and material uniforms regenerate the cached shader variants
+  once at that point (a single rebuild even when both hooks are configured), so
+  they can add a short delay when entering a world.
+- Each pass is a single full-screen draw. Material uniforms only cache uniform
+  locations and issue uniform calls. There is no per-frame allocation and no
+  Lua involvement.
 - Prefer `scale` below `1.0` for expensive effects, and keep the number of
   passes small on mobile GPUs.
 - Avoid branching and texture lookups that are not needed. The example
@@ -283,13 +336,19 @@ void main(void)
   pack name matches the directory name.
 - Every pass needs `.vertex` and `.fragment` entries pointing at files that
   exist in the pack directory.
-- A pack without `passes` needs a working `nodes.fragment_hook` and/or
-  `objects.fragment_hook`; otherwise it is rejected.
+- A pack without `passes` needs a working `nodes.fragment_hook`,
+  `objects.fragment_hook`, or at least one material uniform; otherwise it is
+  rejected.
 - A failed material hook falls back to the built-in nodes or object shader
   with a warning. A broken hook does not crash the game, black-screen the
   scene, or disable post-processing passes from the same pack.
-- `nodes.fragment_hook` affects blocks, plants, leaves and water;
-  `objects.fragment_hook` affects entities, players and wielded items.
+- `nodes.fragment_hook` and `nodes.uniform.*` affect blocks, plants, leaves and
+  water; `objects.fragment_hook` and `objects.uniform.*` affect entities,
+  players and wielded items.
+- A material uniform that does not change anything is usually not declared in
+  the shader (or is optimized out). Check the `u_<name>` spelling and that the
+  value changed before the last world entry. Invalid or empty material uniform
+  values reject the pack with a warning.
 - Shader compile errors are reported in the log (`debug.txt`) as warnings; an
   invalid pass makes the pack ignored and the normal pipeline is used.
 - Invalid values, unknown inputs, missing files and out-of-range scales also

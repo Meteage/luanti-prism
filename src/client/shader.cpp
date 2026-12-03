@@ -15,6 +15,7 @@
 #include <IMaterialRenderer.h>
 #include <IMaterialRendererServices.h>
 #include <IShaderConstantSetCallBack.h>
+#include "client/render/shaderpack.h"
 #include "client/renderingengine.h"
 #include "gettext.h"
 #include "log.h"
@@ -463,6 +464,14 @@ ShaderSource::ShaderSource()
 	// Add global stuff
 	addShaderConstantSetter(std::make_unique<MainShaderConstantSetter>());
 	addShaderUniformSetterFactory(std::make_unique<MainShaderUniformSetterFactory>());
+
+	// Material uniforms are configured by the active shader pack after the
+	// source is constructed. Register exactly one factory per source so that
+	// rebuilding the render pipeline does not accumulate duplicates. Clearing
+	// the store here also gives shaders without a pack zero overhead.
+	shaderpack::clearMaterialUniforms();
+	addShaderUniformSetterFactory(
+			std::make_unique<shaderpack::MaterialUniformFactory>());
 
 	auto *driver = RenderingEngine::get_video_driver();
 	const auto driver_type = driver->getDriverType();

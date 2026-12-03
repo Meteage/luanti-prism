@@ -3,6 +3,10 @@
 // the fog calculation. It must be valid GLSL 1.2 and GLSL ES 1.0.
 //
 // TILE_MATERIAL_* macros are provided by the node shader constant setter.
+// `u_water_glow` comes from `nodes.uniform.water_glow` in pack.conf.
+
+uniform float u_water_glow;
+
 #if MATERIAL_TYPE == TILE_MATERIAL_WAVING_LIQUID_BASIC || \
 		MATERIAL_TYPE == TILE_MATERIAL_WAVING_LIQUID_TRANSPARENT || \
 		MATERIAL_TYPE == TILE_MATERIAL_LIQUID_TRANSPARENT
@@ -12,5 +16,6 @@
 	float hook_fresnel = pow(1.0 - hook_facing, 3.0);
 	float hook_sparkle = pow(max(sin(animationTimer * 2.0 +
 			worldPosition.x * 3.0 + worldPosition.z * 2.0), 0.0), 24.0);
-	col.rgb += dayLight * varColor.rgb * (0.25 * hook_fresnel + 0.15 * hook_sparkle);
+	col.rgb += dayLight * varColor.rgb * u_water_glow *
+			(0.25 * hook_fresnel + 0.15 * hook_sparkle);
 #endif

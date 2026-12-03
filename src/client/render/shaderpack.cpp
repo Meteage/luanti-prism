@@ -29,18 +29,14 @@
 namespace shaderpack
 {
 
-struct ShaderPackUniform
-{
-	std::string name;
-	enum class Type { FLOAT, INT, BOOL, VEC3, VEC4 } type;
-	float values[4] {};
-	s32 integer = 0;
-	// Cached uniform location, valid while m_services is unchanged.
-	s32 id = -1;
-};
-
 namespace
 {
+
+MaterialUniformStore &materialUniformStore()
+{
+	static MaterialUniformStore store;
+	return store;
+}
 
 /**
  * Sets the constants declared in pack.conf as `u_<name>` uniforms.
@@ -52,6 +48,57 @@ class ShaderPackUniformSetter : public IShaderUniformSetterRC
 {
 public:
 	explicit ShaderPackUniformSetter(std::vector<ShaderPackUniform> uniforms) :
+			m_uniforms(std::move(uniforms))
+	{}
+
+	void onSetUniforms(video::IMaterialRendererServices *services) override
+	{
+		// The material renderer object changes when shaders are rebuilt, so
+		// refresh the cached locations in that case.
+		if (m_services != services) {
+			m_services = services;
+			for (ShaderPackUniform &uniform : m_uniforms)
+				uniform.id = services->getPixelShaderConstantID(uniform.name.c_str());
+		}
+
+		for (const ShaderPackUniform &uniform : m_uniforms) {
+			if (uniform.id < 0)
+				continue;
+
+			switch (uniform.type) {
+			case ShaderPackUniform::Type::FLOAT:
+				services->setPixelShaderConstant(uniform.id, uniform.values, 1);
+				break;
+			case ShaderPackUniform::Type::VEC3:
+				services->setPixelShaderConstant(uniform.id, uniform.values, 3);
+				break;
+			case ShaderPackUniform::Type::VEC4:
+				services->setPixelShaderConstant(uniform.id, uniform.values, 4);
+				break;
+			case ShaderPackUniform::Type::INT:
+			case ShaderPackUniform::Type::BOOL:
+				services->setPixelShaderConstant(uniform.id, &uniform.integer, 1);
+				break;
+			}
+		}
+	}
+
+private:
+	std::vector<ShaderPackUniform> m_uniforms;
+	video::IMaterialRendererServices *m_services = nullptr;
+};
+
+/**
+ * Non-refcounted variant used for the built-in nodes and object shaders.
+ *
+ * `ShaderCallback` owns it through a `unique_ptr` and asserts that factory
+ * setters are not refcounted. Like the pass setter, it only caches uniform ids
+ * once and then issues glUniform calls without per-frame allocations.
+ */
+class MaterialUniformSetter : public IShaderUniformSetter
+{
+public:
+	explicit MaterialUniformSetter(std::vector<ShaderPackUniform> uniforms) :
 			m_uniforms(std::move(uniforms))
 	{}
 
@@ -237,6 +284,33 @@ bool read_file(const std::string &path, std::string &out)
 
 } // namespace
 
+void setMaterialUniforms(std::vector<ShaderPackUniform> nodes,
+		std::vector<ShaderPackUniform> objects)
+{
+	MaterialUniformStore &store = materialUniformStore();
+	store.nodes = std::move(nodes);
+	store.objects = std::move(objects);
+}
+
+void clearMaterialUniforms()
+{
+	MaterialUniformStore &store = materialUniformStore();
+	store.nodes.clear();
+	store.objects.clear();
+}
+
+IShaderUniformSetter *MaterialUniformFactory::create(const std::string &name)
+{
+	const MaterialUniformStore &store = materialUniformStore();
+	// Copy the parsed uniforms so a setter remains valid even if the global
+	// store is cleared before its shader is rebuilt or destroyed.
+	if (name == "nodes_shader" && !store.nodes.empty())
+		return new MaterialUniformSetter(store.nodes);
+	if (name == "object_shader" && !store.objects.empty())
+		return new MaterialUniformSetter(store.objects);
+	return nullptr;
+}
+
 std::unique_ptr<ShaderPack> ShaderPack::load(Client *client)
 {
 	if (!client)
@@ -293,7 +367,8 @@ bool ShaderPack::loadFromSetting(Client *client)
 		return false;
 	}
 
-	// `passes` is optional: a pack may consist of a material hook only.
+	// `passes` is optional: a pack may consist of material hooks and/or
+	// material uniforms only.
 	std::vector<std::string> pass_names;
 	std::string passes_value;
 	if (conf.getNoEx("passes", passes_value))
@@ -311,11 +386,52 @@ bool ShaderPack::loadFromSetting(Client *client)
 	if (objects_hook_configured)
 		objects_hook_file = trim_str(objects_hook_file);
 
+	std::vector<ShaderPackUniform> nodes_uniforms;
+	std::vector<ShaderPackUniform> objects_uniforms;
+
+	// Parse material uniforms before any shader source is touched, so that an
+	// invalid value rejects the pack without applying partial changes.
+	auto load_material_uniforms = [&](const std::string &prefix,
+			std::vector<ShaderPackUniform> &uniforms) {
+		for (const std::string &key : conf.getNames()) {
+			if (!str_starts_with(key, prefix))
+				continue;
+
+			const std::string uniform_name = key.substr(prefix.size());
+			if (uniform_name.empty()) {
+				warningstream << "Shader pack \"" << pack_name
+					<< "\": has an unnamed material uniform \"" << key
+					<< "\"" << std::endl;
+				return false;
+			}
+
+			std::string uniform_value;
+			conf.getNoEx(key, uniform_value);
+
+			ShaderPackUniform uniform;
+			if (!parse_uniform("u_" + uniform_name, uniform_value, uniform)) {
+				warningstream << "Shader pack \"" << pack_name
+					<< "\": has an invalid value for uniform \""
+					<< uniform_name << "\" (" << uniform_value << ")"
+					<< std::endl;
+				return false;
+			}
+			uniforms.push_back(std::move(uniform));
+		}
+		return true;
+	};
+	if (!load_material_uniforms("nodes.uniform.", nodes_uniforms) ||
+			!load_material_uniforms("objects.uniform.", objects_uniforms))
+		return false;
+
+	const bool has_material_uniforms = !nodes_uniforms.empty() ||
+			!objects_uniforms.empty();
+
 	if (pass_names.empty() && !nodes_hook_configured &&
-			!objects_hook_configured) {
+			!objects_hook_configured && !has_material_uniforms) {
 		warningstream << "Shader pack \"" << pack_name << "\": needs "
-			"\"passes\", \"nodes.fragment_hook\" or "
-			"\"objects.fragment_hook\"" << std::endl;
+			"\"passes\", \"nodes.fragment_hook\", \"objects.fragment_hook\" "
+			"or material uniforms" << std::endl;
 		return false;
 	}
 
@@ -351,6 +467,15 @@ bool ShaderPack::loadFromSetting(Client *client)
 		return restored;
 	};
 
+	// Install the material uniforms before the hooks are validated, so that
+	// the variants compiled below already receive their setters.
+	bool material_uniforms_active = false;
+	if (has_material_uniforms) {
+		setMaterialUniforms(std::move(nodes_uniforms),
+				std::move(objects_uniforms));
+		material_uniforms_active = true;
+	}
+
 	// Apply and validate the material hooks before compiling the pack passes.
 	// A failed hook is rolled back and only disables that hook; existing or
 	// later post-processing passes still work.
@@ -371,16 +496,21 @@ bool ShaderPack::loadFromSetting(Client *client)
 		load_hook("objects.fragment_hook", objects_hook_file,
 				m_material_hooks[1]);
 
-	// Rebuild once for all hooks. The validation compiles above may return
-	// cached variants, so this is also what validates every cached variant.
-	if (has_active_material_hooks()) {
+	// Rebuild once for all hooks and uniforms. The validation compiles above
+	// may return cached variants, so this is also what validates every cached
+	// variant and attaches the material setters to the node and object shaders.
+	if (has_active_material_hooks() || material_uniforms_active) {
 		try {
 			source->rebuildShaders();
 		} catch (const std::exception &e) {
 			warningstream << "Shader pack \"" << pack_name << "\": failed to "
-				"rebuild shaders for the material hooks: " << e.what()
-				<< "; using the built-in shaders" << std::endl;
+				"rebuild shaders for the material hooks or uniforms: "
+				<< e.what() << "; using the built-in shaders" << std::endl;
 			restore_material_hooks();
+			if (material_uniforms_active) {
+				clearMaterialUniforms();
+				material_uniforms_active = false;
+			}
 			try {
 				source->rebuildShaders();
 			} catch (const std::exception &e2) {
@@ -391,23 +521,32 @@ bool ShaderPack::loadFromSetting(Client *client)
 		}
 	}
 
-	if (pass_names.empty() && !has_active_material_hooks()) {
+	if (pass_names.empty() && !has_active_material_hooks() &&
+			!material_uniforms_active) {
 		warningstream << "Shader pack \"" << pack_name << "\": has no usable "
-			"passes or material hook" << std::endl;
+			"passes, material hook or material uniform" << std::endl;
 		m_passes.clear();
 		return false;
 	}
 
-	auto rollback_material_hooks = [&]() {
-		if (!restore_material_hooks())
+	auto rollback_material_shaders = [&]() {
+		const bool restored = restore_material_hooks();
+		const bool had_uniforms = material_uniforms_active;
+		if (had_uniforms) {
+			clearMaterialUniforms();
+			material_uniforms_active = false;
+		}
+		if (!restored && !had_uniforms)
 			return;
 		// Delete the materials compiled during validation, otherwise they
-		// would keep the injected hook alive even though the pack was rejected.
+		// would keep the injected hook or uniforms alive even though the pack
+		// was rejected.
 		try {
 			source->rebuildShaders();
 		} catch (const std::exception &e) {
 			warningstream << "Shader pack \"" << m_name << "\": failed to "
-				"disable the material hooks: " << e.what() << std::endl;
+				"disable the material hooks or uniforms: " << e.what()
+				<< std::endl;
 		}
 	};
 
@@ -417,7 +556,7 @@ bool ShaderPack::loadFromSetting(Client *client)
 			warningstream << "Shader pack \"" << pack_name
 				<< "\": invalid pass name \"" << pass_name << "\""
 				<< std::endl;
-			rollback_material_hooks();
+			rollback_material_shaders();
 			m_passes.clear();
 			return false;
 		}
@@ -425,7 +564,7 @@ bool ShaderPack::loadFromSetting(Client *client)
 		Pass pass;
 		std::vector<ShaderPackUniform> uniforms;
 		if (!loadPass(pack_dir, pass_name, conf, pass, uniforms)) {
-			rollback_material_hooks();
+			rollback_material_shaders();
 			m_passes.clear();
 			return false;
 		}
@@ -452,16 +591,19 @@ bool ShaderPack::loadFromSetting(Client *client)
 			warningstream << "Shader pack \"" << m_name << "\": failed to "
 				"compile pass \"" << pass.name << "\": " << e.what()
 				<< std::endl;
-			rollback_material_hooks();
+			rollback_material_shaders();
 			m_passes.clear();
 			return false;
 		}
 	}
 
 	infostream << "Shader pack \"" << m_name << "\": loaded "
-		<< m_passes.size() << " pass(es) from " << pack_dir
-		<< (has_active_material_hooks() ? " with a material hook" : "")
-		<< std::endl;
+		<< m_passes.size() << " pass(es) from " << pack_dir;
+	if (has_active_material_hooks())
+		infostream << " with a material hook";
+	if (material_uniforms_active)
+		infostream << " with material uniforms";
+	infostream << std::endl;
 	return true;
 }
 
@@ -496,6 +638,28 @@ bool ShaderPack::loadMaterialHook(Client *client, const std::string &pack_dir,
 		return false;
 	}
 
+	// The snippet is inserted inside main(), where GLSL does not allow a
+	// `uniform` declaration. Move simple top-level uniform lines to global
+	// scope right before main(), so a hook can declare the uniforms it uses.
+	std::string global_uniforms;
+	{
+		std::string snippet_body;
+		for (const std::string &line : str_split(snippet, '\n')) {
+			const std::string trimmed = trim_str(line);
+			const bool is_uniform = str_starts_with(trimmed, "uniform") &&
+					trimmed.size() > 7 &&
+					std::isspace(static_cast<unsigned char>(trimmed[7]));
+			if (is_uniform) {
+				global_uniforms += trimmed;
+				global_uniforms += '\n';
+			} else {
+				snippet_body += line;
+				snippet_body += '\n';
+			}
+		}
+		snippet = std::move(snippet_body);
+	}
+
 	const size_t pos = original.find(hook.marker);
 	if (pos == std::string::npos) {
 		warningstream << "Shader pack \"" << m_name << "\": marker \""
@@ -505,7 +669,25 @@ bool ShaderPack::loadMaterialHook(Client *client, const std::string &pack_dir,
 	}
 
 	std::string modified = original;
-	modified.replace(pos, hook.marker.size(), snippet);
+	if (!global_uniforms.empty()) {
+		const size_t main_pos = modified.find("void main(void)");
+		if (main_pos == std::string::npos) {
+			warningstream << "Shader pack \"" << m_name << "\": cannot place "
+				"material uniforms in \"" << hook.shader_name
+				<< "\"; material hook disabled" << std::endl;
+			return false;
+		}
+		modified.insert(main_pos, global_uniforms + "\n");
+	}
+
+	const size_t hook_pos = modified.find(hook.marker);
+	if (hook_pos == std::string::npos) {
+		warningstream << "Shader pack \"" << m_name << "\": marker \""
+			<< hook.marker << "\" not found in \"" << hook.shader_name
+			<< "\"; material hook disabled" << std::endl;
+		return false;
+	}
+	modified.replace(hook_pos, hook.marker.size(), snippet);
 
 	source->insertSourceShader(hook.shader_name, "opengl_fragment.glsl",
 			modified);

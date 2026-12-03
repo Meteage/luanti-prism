@@ -4,6 +4,7 @@
 #pragma once
 
 #include "pipeline.h"
+#include "client/shader.h"
 
 #include <array>
 #include <memory>
@@ -27,8 +28,49 @@ constexpr u8 TEXTURE_PING_B = 31;
 // pipeline.
 constexpr u8 TEXTURE_DEPTH = 1;
 
-// Internal representation of a manifest uniform, defined in shaderpack.cpp.
-struct ShaderPackUniform;
+// Internal representation of a manifest uniform. Shared between the
+// post-processing pass setters and the material uniform factory.
+struct ShaderPackUniform
+{
+	std::string name;
+	enum class Type { FLOAT, INT, BOOL, VEC3, VEC4 } type;
+	float values[4] {};
+	s32 integer = 0;
+	// Cached uniform location, valid while the material renderer services are
+	// unchanged.
+	s32 id = -1;
+};
+
+/**
+ * Process-global material uniforms configured by the active shader pack.
+ *
+ * `ShaderSource` clears the store when it is constructed and registers one
+ * `MaterialUniformFactory` that reads it. Pack loading fills it before the
+ * material shaders are rebuilt.
+ */
+struct MaterialUniformStore
+{
+	std::vector<ShaderPackUniform> nodes;
+	std::vector<ShaderPackUniform> objects;
+};
+
+/// Replace the material uniforms used by subsequently created node and object
+/// shaders.
+void setMaterialUniforms(std::vector<ShaderPackUniform> nodes,
+		std::vector<ShaderPackUniform> objects);
+
+/// Clear the material uniforms, so new shaders get no material setters.
+void clearMaterialUniforms();
+
+/**
+ * Creates non-refcounted setters for the material uniforms in the global
+ * `MaterialUniformStore`.
+ */
+class MaterialUniformFactory : public IShaderUniformSetterFactory
+{
+public:
+	IShaderUniformSetter *create(const std::string &name) override;
+};
 
 /**
  * A post-processing shader pack loaded from a `shaderpacks/<name>/pack.conf`.
