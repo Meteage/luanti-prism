@@ -3449,11 +3449,21 @@ void Game::updateFrame(ProfilerGraph *graph, RunStats *stats, f32 dtime,
 		direct_brightness = time_brightness;
 		sunlight_seen = true;
 	} else {
-		float old_brightness = sky->getBrightness();
-		direct_brightness = client->getEnv().getClientMap()
-				.getBackgroundBrightness(MYMIN(runData.fog_range * 1.2, 60 * BS),
-						daynight_ratio, (int)(old_brightness * 255.5), &sunlight_seen)
-				/ 255.0;
+		// This ray-marches the map in up to 50 directions, so only refresh it
+		// a few times per second: the result changes slowly and is smoothed.
+		m_bg_brightness_timer -= dtime;
+		if (!m_bg_brightness_valid || m_bg_brightness_timer <= 0.0f) {
+			m_bg_brightness_timer = 0.25f;
+			float old_brightness = sky->getBrightness();
+			m_bg_direct_brightness = client->getEnv().getClientMap()
+					.getBackgroundBrightness(MYMIN(runData.fog_range * 1.2, 60 * BS),
+							daynight_ratio, (int)(old_brightness * 255.5), &sunlight_seen)
+					/ 255.0;
+			m_bg_sunlight_seen = sunlight_seen;
+			m_bg_brightness_valid = true;
+		}
+		direct_brightness = m_bg_direct_brightness;
+		sunlight_seen = m_bg_sunlight_seen;
 	}
 
 	float time_of_day_smooth = runData.time_of_day_smooth;

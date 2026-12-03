@@ -375,6 +375,13 @@ private:
 	f32  m_repeat_dig_time;
 	f32  m_cache_cam_smoothing;
 
+	// Cached "how bright is the sky around me" estimate. Recomputing it every
+	// frame is expensive (up to 50 rays through the map), and it changes slowly.
+	f32  m_bg_brightness_timer = 0.0f;
+	f32  m_bg_direct_brightness = 0.0f;
+	bool m_bg_sunlight_seen = true;
+	bool m_bg_brightness_valid = false;
+
 	bool m_invert_mouse;
 	bool m_enable_hotbar_mouse_wheel;
 	bool m_invert_hotbar_mouse_wheel;

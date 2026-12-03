@@ -19,6 +19,7 @@
 #include "camera.h"
 #include "filesys.h"
 #include "game.h"
+#include "porting.h"
 #include "gettext.h"
 #include "gettime.h"
 #include "guiscalingfilter.h"
@@ -608,6 +609,11 @@ void Client::step(float dtime)
 		int num_processed_meshes = 0;
 		bool force_update_shadows = false;
 		MeshUpdateResult r;
+		// Apply at most a small time slice of mesh results per frame. When a
+		// lot of blocks arrive at once (teleport, fast travel) applying all of
+		// them in one frame stalls it; the rest is done on following frames.
+		const u64 mesh_apply_start_us = porting::getTimeUs();
+		constexpr u64 mesh_apply_budget_us = 2000;
 		while (m_mesh_update_manager->getNextResult(r))
 		{
 			num_processed_meshes++;
@@ -662,6 +668,9 @@ void Client::step(float dtime)
 			}
 
 			r.dropBlocks();
+
+			if (porting::getTimeUs() - mesh_apply_start_us >= mesh_apply_budget_us)
+				break; // continue next frame
 		}
 
 		if (num_processed_meshes > 0)
