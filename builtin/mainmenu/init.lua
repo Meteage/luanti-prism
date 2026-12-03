@@ -59,7 +59,8 @@ local tabs = {
 	content  = dofile(menupath .. DIR_DELIM .. "tab_content.lua"),
 	about = dofile(menupath .. DIR_DELIM .. "tab_about.lua"),
 	local_game = dofile(menupath .. DIR_DELIM .. "tab_local.lua"),
-	play_online = dofile(menupath .. DIR_DELIM .. "tab_online.lua")
+	play_online = dofile(menupath .. DIR_DELIM .. "tab_online.lua"),
+	shaderpacks = dofile(menupath .. DIR_DELIM .. "tab_shaderpacks.lua")
 }
 
 local function main_event_handler(tabview, event)
@@ -131,12 +132,14 @@ local function init_globals()
 	-- Sidebar sections
 	tabs.local_game.section = "游戏"
 	tabs.play_online.section = "游戏"
+	tabs.shaderpacks.section = "游戏"
 	tabs.content.section = "内容"
 	tabs.about.section = "其他"
 
 	tv_main:set_autosave_tab(true)
 	tv_main:add(tabs.local_game)
 	tv_main:add(tabs.play_online)
+	tv_main:add(tabs.shaderpacks)
 	tv_main:add(tabs.content)
 	tv_main:add(tabs.about)
 

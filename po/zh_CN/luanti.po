@@ -1552,6 +1552,62 @@ msgstr "移除收藏"
 msgid "Server Description"
 msgstr "服务器描述"
 
+#: builtin/mainmenu/tab_shaderpacks.lua
+msgid "Built-in"
+msgstr "内置"
+
+#: builtin/mainmenu/tab_shaderpacks.lua
+msgid "Built-in post-processing is off: only the shader pack runs."
+msgstr "内置后处理关闭：只运行光影包本身。"
+
+#: builtin/mainmenu/tab_shaderpacks.lua
+msgid "Built-in post-processing is on: the pack runs after it."
+msgstr "内置后处理开启：光影包接在内置后处理之后。"
+
+#: builtin/mainmenu/tab_shaderpacks.lua
+msgid "Current setting: $1 (not found)"
+msgstr "当前设置：$1（未找到）"
+
+#: builtin/mainmenu/tab_shaderpacks.lua
+msgid "Current shader pack: $1"
+msgstr "当前光影包：$1"
+
+#: builtin/mainmenu/tab_shaderpacks.lua
+msgid "Disable shaders"
+msgstr "关闭光影"
+
+#: builtin/mainmenu/tab_shaderpacks.lua
+msgid "No description"
+msgstr "无描述"
+
+#: builtin/mainmenu/tab_shaderpacks.lua
+msgid "No shader packs found."
+msgstr "没有找到光影包。"
+
+#: builtin/mainmenu/tab_shaderpacks.lua
+msgid "Open folder"
+msgstr "打开文件夹"
+
+#: builtin/mainmenu/tab_shaderpacks.lua
+msgid "Put shader packs in:"
+msgstr "光影包目录："
+
+#: builtin/mainmenu/tab_shaderpacks.lua
+msgid "Shader Packs"
+msgstr "光影包"
+
+#: builtin/mainmenu/tab_shaderpacks.lua
+msgid "Shaders disabled"
+msgstr "光影已关闭"
+
+#: builtin/mainmenu/tab_shaderpacks.lua
+msgid "Shaders take effect when you enter a world."
+msgstr "进入世界后生效。"
+
+#: builtin/mainmenu/tab_shaderpacks.lua
+msgid "User"
+msgstr "用户"
+
 #: src/chat.cpp
 msgid "Player names: "
 msgstr "开始游戏 "

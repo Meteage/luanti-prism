@@ -20,6 +20,18 @@ An empty `shader_pack` (the default) disables packs and leaves rendering
 exactly as before. In the advanced settings menu the option is under
 **Post Processing → Shader Pack**.
 
+## Selecting packs in the main menu
+
+The main menu has a **Shader Packs** tab in the **Game** section. It lists
+every pack found in the user and built-in directories, shows the active pack,
+and lets you enable a pack with one click or disable shaders entirely with
+**Disable shaders**. **Refresh** rescans both directories, and **Open folder**
+opens (and creates, if needed) `<user>/shaderpacks/`.
+
+The tab only scans when it is opened or refreshed. Pack changes are applied
+when you enter a world, because the post-processing pipeline is created at
+that point; you do not need to restart the engine.
+
 ## Directory layout
 
 Packs are looked up by name, with user packs taking priority:
