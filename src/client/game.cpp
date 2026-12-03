@@ -515,9 +515,6 @@ void Game::run()
 		//  + Sleep time until the wanted FPS are reached
 		draw_times.limit(device, &dtime);
 
-		if (m_screenshot_timer > 0.0f)
-			m_screenshot_timer -= dtime;
-
 		if (m_touch_reload_timer > 0.0f) {
 			m_touch_reload_timer -= dtime;
 			if (m_touch_reload_timer <= 0.0f && g_touchcontrols)
@@ -605,11 +602,74 @@ void Game::run()
 
 	framemarker.end();
 
+	// Save the world thumbnail once, on leaving the world.
+	saveWorldThumbnail();
+
 #ifdef __ANDROID__
 	porting::setPlayingNowNotification(false);
 #endif
 
 	RenderingEngine::autosaveScreensizeAndCo(initial_screen_size, initial_window_maximized);
+}
+
+
+void Game::saveWorldThumbnail()
+{
+	if (m_world_screenshot_path.empty() || !driver || !m_rendering_engine)
+		return;
+
+	const core::dimension2d<u32> screensize = driver->getScreenSize();
+	if (screensize.Width < 2 || screensize.Height < 2)
+		return;
+
+	video::ITexture *target = driver->addRenderTargetTexture(
+			screensize, "world_thumbnail", video::ECF_A8R8G8B8);
+	if (!target)
+		return;
+
+	// Hide the whole GUI (touch controls, hotbar, debug text, chat, ...) so it
+	// does not end up in the thumbnail.
+	gui::IGUIElement *guiroot = device->getGUIEnvironment()->getRootGUIElement();
+	const bool gui_was_visible = guiroot->isVisible();
+	guiroot->setVisible(false);
+
+	const video::SColor skycolor(255, 140, 186, 250);
+
+	// Render into an offscreen target. Nothing of this frame is ever presented,
+	// so the GUI never visibly disappears (unlike rendering it on screen).
+	if (driver->setRenderTarget(target,
+			video::ECBF_COLOR | video::ECBF_DEPTH, skycolor)) {
+		driver->beginScene(false, false, skycolor);
+		m_rendering_engine->draw_scene(skycolor, false, false, false);
+		video::IImage *img = driver->createScreenShot();
+		driver->setRenderTarget(nullptr, 0);
+
+		if (img) {
+			// Downscale to keep world folders small (cards are ~300px wide)
+			const core::dimension2d<u32> dim = img->getDimension();
+			const u32 tw = 640;
+			const u32 th = std::max(1u, dim.Height * tw / dim.Width);
+			video::IImage *small = driver->createImage(img->getColorFormat(),
+					core::dimension2d<u32>(tw, th));
+			video::IImage *out = small ? small : img;
+			if (small)
+				img->copyToScaling(small);
+			if (!driver->writeImageToFile(out, m_world_screenshot_path.c_str()))
+				warningstream << "Failed to save world thumbnail: "
+						<< m_world_screenshot_path << std::endl;
+			if (small)
+				small->drop();
+			img->drop();
+		}
+	}
+
+	guiroot->setVisible(gui_was_visible);
+	driver->removeTexture(target);
+
+	// Present a normal frame so leaving the world does not show the clean frame.
+	driver->beginScene(true, true, skycolor);
+	m_rendering_engine->draw_scene(skycolor, m_game_ui->m_flags.show_hud, false, true);
+	driver->endScene();
 }
 
 
@@ -716,10 +776,9 @@ bool Game::init(GameStartData &start_data)
 		if (!createServer(start_data))
 			return false;
 
-		// Save periodic clean screenshots for the main menu world cards
+		// Save a clean screenshot for the main menu world card when leaving.
 		m_world_screenshot_path = start_data.world_spec.path
 				+ "/screenshot.png";
-		m_screenshot_timer = 4.0f;
 	}
 
 	return true;
@@ -3713,44 +3772,10 @@ void Game::drawScene(ProfilerGraph *graph, RunStats *stats)
 	if (isTouchShootlineUsed())
 		draw_crosshair = false;
 
-	// For the main menu thumbnail, render this frame without HUD/hand/crosshair.
-	// It's a single frame every ~20s, so this is not noticeable in practice.
-	const bool capture_thumbnail = !m_world_screenshot_path.empty() &&
-			m_screenshot_timer <= 0.0f && !m_is_paused && !isMenuActive();
-
 	this->m_rendering_engine->draw_scene(sky_color,
-			capture_thumbnail ? false : this->m_game_ui->m_flags.show_hud,
-			capture_thumbnail ? false : draw_wield_tool,
-			capture_thumbnail ? false : draw_crosshair);
-
-	if (capture_thumbnail) {
-		video::IImage *img = driver->createScreenShot();
-		if (img) {
-			// Downscale to keep world folders small (cards are ~300px wide)
-			const core::dimension2d<u32> dim = img->getDimension();
-			const u32 tw = 640;
-			const u32 th = std::max(1u, dim.Height * tw / dim.Width);
-			video::IImage *small = driver->createImage(img->getColorFormat(),
-					core::dimension2d<u32>(tw, th));
-			video::IImage *out = small ? small : img;
-			if (small)
-				img->copyToScaling(small);
-			if (!driver->writeImageToFile(out, m_world_screenshot_path.c_str()))
-				warningstream << "Failed to save world thumbnail: "
-						<< m_world_screenshot_path << std::endl;
-			if (small)
-				small->drop();
-			img->drop();
-		}
-		m_screenshot_timer = 20.0f;
-
-		// The frame above was deliberately rendered without HUD/hand/crosshair
-		// for the thumbnail. Redraw it normally so the frame that is actually
-		// presented does not visibly lose the whole GUI.
-		this->m_rendering_engine->draw_scene(sky_color,
-				this->m_game_ui->m_flags.show_hud,
-				draw_wield_tool, draw_crosshair);
-	}
+			this->m_game_ui->m_flags.show_hud,
+			draw_wield_tool,
+			draw_crosshair);
 
 	/*
 		Profiler graph

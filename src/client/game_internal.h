@@ -218,6 +218,9 @@ protected:
 	void updateClouds(float dtime);
 	void updateShadows();
 	void drawScene(ProfilerGraph *graph, RunStats *stats);
+	/// Render a clean (no GUI/hand/crosshair) frame offscreen and save it as the
+	/// world thumbnail. Called once, when leaving the world.
+	void saveWorldThumbnail();
 
 	// Misc
 	void showOverlayMessage(const char *msg, float dtime, int percent,
@@ -396,9 +399,9 @@ private:
 	// this happens in pause menu in singleplayer
 	bool m_is_paused = false;
 
-	// Periodic clean screenshot saved as <world>/screenshot.png for the main menu
+	// Clean screenshot saved as <world>/screenshot.png for the main menu.
+	// Captured once, when leaving the world.
 	std::string m_world_screenshot_path;
-	f32 m_screenshot_timer = 0.0f;
 
 	// Delay before the touch controls reload their textures, so mod-provided
 	// button images are available (see the note in startup()).
