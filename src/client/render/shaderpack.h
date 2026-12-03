@@ -53,6 +53,11 @@ public:
 	ShaderPack(const ShaderPack &) = delete;
 	ShaderPack &operator=(const ShaderPack &) = delete;
 
+	/// Whether the pack contains any post-processing passes. A material-only
+	/// pack returns false even though it is valid and may have modified the
+	/// nodes shader.
+	bool hasPasses() const { return !m_passes.empty(); }
+
 	/**
 	 * Append all passes to the pipeline.
 	 *
@@ -68,7 +73,7 @@ public:
 	 * @param input_texture texture index holding the built-in final output
 	 * @param scale base scale factor of the render targets
 	 * @param client client used to access the video driver
-	 * @return the last appended step, or nullptr if the pack is empty
+	 * @return the last appended step, or nullptr if the pack has no passes
 	 */
 	RenderStep *appendPasses(RenderPipeline *pipeline, TextureBuffer *buffer,
 			u8 input_texture, v2f scale, Client *client);
@@ -91,12 +96,18 @@ private:
 	ShaderPack() = default;
 
 	bool loadFromSetting(Client *client);
+	bool loadMaterialHook(Client *client, const std::string &pack_dir,
+			const std::string &filename);
 	bool loadPass(const std::string &pack_dir, const std::string &pass_name,
 			const Settings &conf, Pass &pass,
 			std::vector<ShaderPackUniform> &uniforms);
 
 	std::string m_name;
 	std::vector<Pass> m_passes;
+	// Original nodes fragment source, kept so the hook can be rolled back if
+	// the pack turns out to be invalid later (e.g. a pass fails to compile).
+	std::string m_material_hook_original;
+	bool m_material_hook_active = false;
 };
 
 } // namespace shaderpack

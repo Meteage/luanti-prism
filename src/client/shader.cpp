@@ -86,15 +86,12 @@ class SourceShaderCache
 {
 public:
 	void insert(const std::string &name_of_shader, const std::string &filename,
-		const std::string &program, bool prefer_local)
+		const std::string &program)
 	{
+		// Explicitly inserted sources take priority over files on disk. This is
+		// used by shader packs, which generate their shaders in memory and
+		// inject material hooks into a built-in shader.
 		std::string combined = name_of_shader + DIR_DELIM + filename;
-		// If it exists locally, don't insert
-		if (prefer_local) {
-			std::string path = getShaderPath(name_of_shader, filename);
-			if (!path.empty())
-				return;
-		}
 		m_programs[combined] = program;
 	}
 
@@ -620,7 +617,7 @@ void ShaderSource::insertSourceShader(const std::string &name_of_shader,
 
 	sanity_check(std::this_thread::get_id() == m_main_thread);
 
-	m_sourcecache.insert(name_of_shader, filename, program, true);
+	m_sourcecache.insert(name_of_shader, filename, program);
 }
 
 void ShaderSource::rebuildShaders()

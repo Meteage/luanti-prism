@@ -62,5 +62,8 @@ RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep
 /**
  * Minimal pipeline for a shader pack when built-in post-processing is disabled.
  * Renders the 3D scene into a texture and runs only the pack passes.
+ *
+ * A material-only pack (no passes) applies its nodes shader hook and returns
+ * @p previousStep without creating any render target.
  */
 RenderStep *addShaderPackOnly(RenderPipeline *pipeline, RenderStep *previousStep, v2f scale, Client *client);

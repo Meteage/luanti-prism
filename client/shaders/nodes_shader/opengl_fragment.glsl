@@ -587,6 +587,7 @@ void main(void)
 	}
 #endif
 
+	// SHADERPACK_NODES_HOOK
 	// Due to a bug in some (older ?) graphics stacks (possibly in the glsl compiler ?),
 	// the fog will only be rendered correctly if the last operation before the
 	// clamp() is an addition. Else, the clamp() seems to be ignored.

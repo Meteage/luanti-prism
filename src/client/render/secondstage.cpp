@@ -311,10 +311,11 @@ RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep
 
 	RenderStep *last_step = effect;
 
-	if (shader_pack) {
+	if (shader_pack && shader_pack->hasPasses()) {
 		// Render the built-in final output into a dedicated texture so pack
 		// passes can use it as the immutable `original` input, then chain the
-		// pack passes after it.
+		// pack passes after it. Material-only packs leave the final step
+		// untouched so the built-in image still goes to the screen.
 		effect->setRenderTarget(pipeline->createOwned<TextureBufferOutput>(
 				buffer, shaderpack::TEXTURE_SCENE));
 		RenderStep *pack_last = shader_pack->appendPasses(pipeline, buffer,
@@ -329,8 +330,10 @@ RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep
 RenderStep *addShaderPackOnly(RenderPipeline *pipeline, RenderStep *previousStep,
 		v2f scale, Client *client)
 {
+	// Loading applies the material hook (if any). A material-only pack needs
+	// no render target here: the built-in step keeps drawing to the screen.
 	auto shader_pack = shaderpack::ShaderPack::load(client);
-	if (!shader_pack)
+	if (!shader_pack || !shader_pack->hasPasses())
 		return previousStep;
 
 	video::IVideoDriver *driver = client->getSceneManager()->getVideoDriver();
@@ -348,7 +351,6 @@ RenderStep *addShaderPackOnly(RenderPipeline *pipeline, RenderStep *previousStep
 			buffer, std::vector<u8> { shaderpack::TEXTURE_SCENE },
 			shaderpack::TEXTURE_DEPTH));
 
-	// The pack is validated at load time, so there is always at least one pass.
 	RenderStep *last_step = shader_pack->appendPasses(pipeline, buffer,
 			shaderpack::TEXTURE_SCENE, scale, client);
 	return last_step ? last_step : previousStep;
