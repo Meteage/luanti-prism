@@ -1,0 +1,102 @@
+// Luanti
+// SPDX-License-Identifier: LGPL-2.1-or-later
+
+#pragma once
+
+#include "pipeline.h"
+
+#include <memory>
+#include <string>
+#include <vector>
+
+class Client;
+class Settings;
+
+namespace shaderpack
+{
+
+// Texture buffer slots reserved for shader packs. The built-in post-processing
+// chain uses indices up to 23 (TEXTURE_SCALE_UP + mipmap levels), so these are
+// free.
+constexpr u8 TEXTURE_SCENE = 29;
+constexpr u8 TEXTURE_PING_A = 30;
+constexpr u8 TEXTURE_PING_B = 31;
+
+// Depth texture of the scene, matches addPostProcessing() and the pack-only
+// pipeline.
+constexpr u8 TEXTURE_DEPTH = 1;
+
+// Internal representation of a manifest uniform, defined in shaderpack.cpp.
+struct ShaderPackUniform;
+
+/**
+ * A post-processing shader pack loaded from a `shaderpacks/<name>/pack.conf`.
+ *
+ * Packs are parsed and compiled once when the render pipeline is built. They
+ * only ever append PostProcessingStep instances to an existing pipeline; the
+ * built-in chain is left untouched.
+ */
+class ShaderPack
+{
+public:
+	/**
+	 * Load and compile the pack configured by the `shader_pack` setting.
+	 *
+	 * @param client client used to access the shader source
+	 * @return a loaded pack, or nullptr if the setting is empty or the pack is
+	 *         invalid. Errors are logged as warnings and never throw.
+	 */
+	static std::unique_ptr<ShaderPack> load(Client *client);
+
+	~ShaderPack() = default;
+
+	ShaderPack(const ShaderPack &) = delete;
+	ShaderPack &operator=(const ShaderPack &) = delete;
+
+	/**
+	 * Append all passes to the pipeline.
+	 *
+	 * The built-in final image is written to @p input_texture and passed to
+	 * every pass that requests the `original` input. Passes that request
+	 * `scene` receive the previous pass' output (or @p input_texture for the
+	 * first pass). Outputs are ping-ponged between TEXTURE_PING_A and
+	 * TEXTURE_PING_B. The last pass still needs a render target (usually the
+	 * screen) set by the caller.
+	 *
+	 * @param pipeline pipeline that takes ownership of the created steps
+	 * @param buffer texture buffer shared with the built-in post-processing
+	 * @param input_texture texture index holding the built-in final output
+	 * @param scale base scale factor of the render targets
+	 * @param client client used to access the video driver
+	 * @return the last appended step, or nullptr if the pack is empty
+	 */
+	RenderStep *appendPasses(RenderPipeline *pipeline, TextureBuffer *buffer,
+			u8 input_texture, v2f scale, Client *client);
+
+private:
+	struct Pass
+	{
+		enum class Input { SCENE, ORIGINAL, DEPTH };
+
+		std::string name;
+		// SCENE is the previous pass output (or the built-in final image for
+		// the first pass); ORIGINAL is always the built-in final image.
+		std::vector<Input> inputs;
+		float scale = 1.0f;
+		std::string vertex_source;
+		std::string fragment_source;
+		u32 shader_id = 0;
+	};
+
+	ShaderPack() = default;
+
+	bool loadFromSetting(Client *client);
+	bool loadPass(const std::string &pack_dir, const std::string &pass_name,
+			const Settings &conf, Pass &pass,
+			std::vector<ShaderPackUniform> &uniforms);
+
+	std::string m_name;
+	std::vector<Pass> m_passes;
+};
+
+} // namespace shaderpack

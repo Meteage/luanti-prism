@@ -9,6 +9,7 @@
 #include "client/shader.h"
 #include "settings.h"
 #include "plain.h"
+#include "shaderpack.h"
 #include <ISceneManager.h>
 
 PostProcessingStep::PostProcessingStep(u32 _shader_id, const std::vector<u8> &_texture_map) :
@@ -291,6 +292,10 @@ RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep
 		effect->setRenderTarget(pipeline->createOwned<TextureBufferOutput>(buffer, TEXTURE_FXAA));
 	}
 
+	// Load and compile the shader pack before touching the final step, so that
+	// a broken pack can be ignored without changing the pipeline.
+	auto shader_pack = shaderpack::ShaderPack::load(client);
+
 	// final merge
 	shader_id = client->getShaderSource()->getShaderRaw("second_stage");
 	PostProcessingStep *effect = pipeline->createOwned<PostProcessingStep>(shader_id, std::vector<u8> { final_stage_source, TEXTURE_SCALE_UP, TEXTURE_EXPOSURE_2 });
@@ -304,7 +309,49 @@ RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep
 		pipeline->addStep<SwapTexturesStep>(buffer, TEXTURE_EXPOSURE_1, TEXTURE_EXPOSURE_2);
 	}
 
-	return effect;
+	RenderStep *last_step = effect;
+
+	if (shader_pack) {
+		// Render the built-in final output into a dedicated texture so pack
+		// passes can use it as the immutable `original` input, then chain the
+		// pack passes after it.
+		effect->setRenderTarget(pipeline->createOwned<TextureBufferOutput>(
+				buffer, shaderpack::TEXTURE_SCENE));
+		RenderStep *pack_last = shader_pack->appendPasses(pipeline, buffer,
+				shaderpack::TEXTURE_SCENE, scale, client);
+		if (pack_last)
+			last_step = pack_last;
+	}
+
+	return last_step;
+}
+
+RenderStep *addShaderPackOnly(RenderPipeline *pipeline, RenderStep *previousStep,
+		v2f scale, Client *client)
+{
+	auto shader_pack = shaderpack::ShaderPack::load(client);
+	if (!shader_pack)
+		return previousStep;
+
+	video::IVideoDriver *driver = client->getSceneManager()->getVideoDriver();
+	if (!driver)
+		return previousStep;
+
+	const video::ECOLOR_FORMAT color_format = selectColorFormat(driver);
+	const video::ECOLOR_FORMAT depth_format = selectDepthFormat(driver);
+
+	TextureBuffer *buffer = pipeline->createOwned<TextureBuffer>();
+	buffer->setTexture(shaderpack::TEXTURE_SCENE, scale, "shaderpack_scene", color_format);
+	buffer->setTexture(shaderpack::TEXTURE_DEPTH, scale, "shaderpack_depth", depth_format);
+
+	previousStep->setRenderTarget(pipeline->createOwned<TextureBufferOutput>(
+			buffer, std::vector<u8> { shaderpack::TEXTURE_SCENE },
+			shaderpack::TEXTURE_DEPTH));
+
+	// The pack is validated at load time, so there is always at least one pass.
+	RenderStep *last_step = shader_pack->appendPasses(pipeline, buffer,
+			shaderpack::TEXTURE_SCENE, scale, client);
+	return last_step ? last_step : previousStep;
 }
 
 void ResolveMSAAStep::run(PipelineContext &context)

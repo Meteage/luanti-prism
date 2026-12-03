@@ -825,6 +825,13 @@ shadow_sky_body_orbit_tilt (Sky Body Orbit Tilt) float 0.0 -60.0 60.0
 #    Enables the post processing pipeline.
 enable_post_processing (Enable Post Processing) bool true
 
+#    Name of a post-processing shader pack to load, or empty to disable.
+#    Packs are directories in <user>/shaderpacks/ or
+#    <share>/client/shaderpacks/ containing a pack.conf.
+#    See doc/shader-packs.md for the pack format.
+#    When post processing is disabled, only the pack passes are applied.
+shader_pack (Shader Pack) string
+
 #    Enables Hable's 'Uncharted 2' filmic tone mapping.
 #    Simulates the tone curve of photographic film and how this approximates the
 #    appearance of high dynamic range images. Mid-range contrast is slightly

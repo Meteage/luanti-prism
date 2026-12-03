@@ -104,6 +104,9 @@ tasks.register("prepareAssets") {
 			from "${projRoot}/client/shaders" into "${assetsFolder}/client/shaders"
 		}
 		copy {
+			from "${projRoot}/client/shaderpacks" into "${assetsFolder}/client/shaderpacks"
+		}
+		copy {
 			from "${projRoot}/irr/media/Shaders" into "${assetsFolder}/client/shaders/Irrlicht"
 		}
 		copy {

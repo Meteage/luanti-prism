@@ -93,11 +93,20 @@ void UpscaleStep::run(PipelineContext &context)
 std::unique_ptr<RenderStep> create3DStage(Client *client, v2f scale)
 {
 	RenderStep *step = new Draw3D();
-	if (g_settings->getBool("enable_post_processing")) {
+	const std::string shader_pack = g_settings->get("shader_pack");
+	const bool has_shader_pack =
+			shader_pack.find_first_not_of(" \t\r\n") != std::string::npos;
+
+	if (g_settings->getBool("enable_post_processing") || has_shader_pack) {
 		RenderPipeline *pipeline = new RenderPipeline();
 		pipeline->addStep(pipeline->own(std::unique_ptr<RenderStep>(step)));
 
-		auto effect = addPostProcessing(pipeline, step, scale, client);
+		RenderStep *effect;
+		if (g_settings->getBool("enable_post_processing"))
+			effect = addPostProcessing(pipeline, step, scale, client);
+		else
+			effect = addShaderPackOnly(pipeline, step, scale, client);
+
 		effect->setRenderTarget(pipeline->getOutput());
 		step = pipeline;
 	}

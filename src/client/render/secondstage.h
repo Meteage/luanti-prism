@@ -58,3 +58,9 @@ private:
 
 
 RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep, v2f scale, Client *client);
+
+/**
+ * Minimal pipeline for a shader pack when built-in post-processing is disabled.
+ * Renders the 3D scene into a texture and runs only the pack passes.
+ */
+RenderStep *addShaderPackOnly(RenderPipeline *pipeline, RenderStep *previousStep, v2f scale, Client *client);
