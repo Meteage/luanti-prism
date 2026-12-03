@@ -5,6 +5,7 @@
 
 #include "pipeline.h"
 
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
@@ -55,7 +56,7 @@ public:
 
 	/// Whether the pack contains any post-processing passes. A material-only
 	/// pack returns false even though it is valid and may have modified the
-	/// nodes shader.
+	/// nodes and/or object shader.
 	bool hasPasses() const { return !m_passes.empty(); }
 
 	/**
@@ -93,21 +94,33 @@ private:
 		u32 shader_id = 0;
 	};
 
+	// A fragment hook injected into one of the built-in material shaders.
+	struct MaterialHook
+	{
+		std::string shader_name;
+		std::string marker;
+		// Built-in fragment source, kept so the hook can be rolled back if the
+		// pack turns out to be invalid later (e.g. a pass fails to compile).
+		std::string original;
+		bool active = false;
+	};
+
 	ShaderPack() = default;
 
 	bool loadFromSetting(Client *client);
 	bool loadMaterialHook(Client *client, const std::string &pack_dir,
-			const std::string &filename);
+			const std::string &filename, MaterialHook &hook);
 	bool loadPass(const std::string &pack_dir, const std::string &pass_name,
 			const Settings &conf, Pass &pass,
 			std::vector<ShaderPackUniform> &uniforms);
 
 	std::string m_name;
 	std::vector<Pass> m_passes;
-	// Original nodes fragment source, kept so the hook can be rolled back if
-	// the pack turns out to be invalid later (e.g. a pass fails to compile).
-	std::string m_material_hook_original;
-	bool m_material_hook_active = false;
+	// Supported material hooks. Both snippets share a single shader rebuild.
+	std::array<MaterialHook, 2> m_material_hooks = {{
+		{"nodes_shader", "// SHADERPACK_NODES_HOOK"},
+		{"object_shader", "// SHADERPACK_OBJECTS_HOOK"},
+	}};
 };
 
 } // namespace shaderpack

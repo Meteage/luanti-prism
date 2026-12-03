@@ -299,14 +299,23 @@ bool ShaderPack::loadFromSetting(Client *client)
 	if (conf.getNoEx("passes", passes_value))
 		pass_names = split_list(passes_value);
 
-	std::string hook_file;
-	const bool hook_configured = conf.getNoEx("nodes.fragment_hook", hook_file);
-	if (hook_configured)
-		hook_file = trim_str(hook_file);
+	std::string nodes_hook_file;
+	const bool nodes_hook_configured =
+			conf.getNoEx("nodes.fragment_hook", nodes_hook_file);
+	if (nodes_hook_configured)
+		nodes_hook_file = trim_str(nodes_hook_file);
 
-	if (pass_names.empty() && !hook_configured) {
+	std::string objects_hook_file;
+	const bool objects_hook_configured =
+			conf.getNoEx("objects.fragment_hook", objects_hook_file);
+	if (objects_hook_configured)
+		objects_hook_file = trim_str(objects_hook_file);
+
+	if (pass_names.empty() && !nodes_hook_configured &&
+			!objects_hook_configured) {
 		warningstream << "Shader pack \"" << pack_name << "\": needs "
-			"\"passes\" or \"nodes.fragment_hook\"" << std::endl;
+			"\"passes\", \"nodes.fragment_hook\" or "
+			"\"objects.fragment_hook\"" << std::endl;
 		return false;
 	}
 
@@ -318,40 +327,87 @@ bool ShaderPack::loadFromSetting(Client *client)
 		return false;
 	}
 
-	// Apply and validate the material hook before compiling the pack passes.
-	// A failed hook is rolled back and only disables the hook; existing or
+	auto has_active_material_hooks = [&]() {
+		for (const MaterialHook &hook : m_material_hooks) {
+			if (hook.active)
+				return true;
+		}
+		return false;
+	};
+
+	// Restore the built-in sources of all active hooks. The caller is
+	// responsible for rebuilding the shaders afterwards.
+	auto restore_material_hooks = [&]() {
+		bool restored = false;
+		for (MaterialHook &hook : m_material_hooks) {
+			if (!hook.active)
+				continue;
+			source->insertSourceShader(hook.shader_name,
+					"opengl_fragment.glsl", hook.original);
+			hook.original.clear();
+			hook.active = false;
+			restored = true;
+		}
+		return restored;
+	};
+
+	// Apply and validate the material hooks before compiling the pack passes.
+	// A failed hook is rolled back and only disables that hook; existing or
 	// later post-processing passes still work.
-	if (hook_configured) {
-		if (!is_safe_filename(hook_file)) {
-			warningstream << "Shader pack \"" << pack_name << "\": invalid "
-				"\"nodes.fragment_hook\" file name \"" << hook_file << "\""
-				<< std::endl;
-		} else if (!loadMaterialHook(client, pack_dir, hook_file)) {
+	auto load_hook = [&](const char *key, const std::string &filename,
+			MaterialHook &hook) {
+		if (!is_safe_filename(filename)) {
+			warningstream << "Shader pack \"" << pack_name << "\": invalid \""
+				<< key << "\" file name \"" << filename << "\"" << std::endl;
+			return;
+		}
+		if (!loadMaterialHook(client, pack_dir, filename, hook)) {
 			// loadMaterialHook() already logged the reason.
+		}
+	};
+	if (nodes_hook_configured)
+		load_hook("nodes.fragment_hook", nodes_hook_file, m_material_hooks[0]);
+	if (objects_hook_configured)
+		load_hook("objects.fragment_hook", objects_hook_file,
+				m_material_hooks[1]);
+
+	// Rebuild once for all hooks. The validation compiles above may return
+	// cached variants, so this is also what validates every cached variant.
+	if (has_active_material_hooks()) {
+		try {
+			source->rebuildShaders();
+		} catch (const std::exception &e) {
+			warningstream << "Shader pack \"" << pack_name << "\": failed to "
+				"rebuild shaders for the material hooks: " << e.what()
+				<< "; using the built-in shaders" << std::endl;
+			restore_material_hooks();
+			try {
+				source->rebuildShaders();
+			} catch (const std::exception &e2) {
+				warningstream << "Shader pack \"" << pack_name << "\": failed "
+					"to restore the built-in shaders: " << e2.what()
+					<< std::endl;
+			}
 		}
 	}
 
-	if (pass_names.empty() && !m_material_hook_active) {
+	if (pass_names.empty() && !has_active_material_hooks()) {
 		warningstream << "Shader pack \"" << pack_name << "\": has no usable "
 			"passes or material hook" << std::endl;
 		m_passes.clear();
 		return false;
 	}
 
-	auto rollback_material_hook = [&]() {
-		if (!m_material_hook_active)
+	auto rollback_material_hooks = [&]() {
+		if (!restore_material_hooks())
 			return;
-		source->insertSourceShader("nodes_shader", "opengl_fragment.glsl",
-				m_material_hook_original);
-		m_material_hook_active = false;
-		m_material_hook_original.clear();
-		// Delete the material compiled during validation, otherwise it would
-		// keep the injected hook alive even though the pack was rejected.
+		// Delete the materials compiled during validation, otherwise they
+		// would keep the injected hook alive even though the pack was rejected.
 		try {
 			source->rebuildShaders();
 		} catch (const std::exception &e) {
 			warningstream << "Shader pack \"" << m_name << "\": failed to "
-				"disable the material hook: " << e.what() << std::endl;
+				"disable the material hooks: " << e.what() << std::endl;
 		}
 	};
 
@@ -361,7 +417,7 @@ bool ShaderPack::loadFromSetting(Client *client)
 			warningstream << "Shader pack \"" << pack_name
 				<< "\": invalid pass name \"" << pass_name << "\""
 				<< std::endl;
-			rollback_material_hook();
+			rollback_material_hooks();
 			m_passes.clear();
 			return false;
 		}
@@ -369,7 +425,7 @@ bool ShaderPack::loadFromSetting(Client *client)
 		Pass pass;
 		std::vector<ShaderPackUniform> uniforms;
 		if (!loadPass(pack_dir, pass_name, conf, pass, uniforms)) {
-			rollback_material_hook();
+			rollback_material_hooks();
 			m_passes.clear();
 			return false;
 		}
@@ -396,7 +452,7 @@ bool ShaderPack::loadFromSetting(Client *client)
 			warningstream << "Shader pack \"" << m_name << "\": failed to "
 				"compile pass \"" << pass.name << "\": " << e.what()
 				<< std::endl;
-			rollback_material_hook();
+			rollback_material_hooks();
 			m_passes.clear();
 			return false;
 		}
@@ -404,12 +460,13 @@ bool ShaderPack::loadFromSetting(Client *client)
 
 	infostream << "Shader pack \"" << m_name << "\": loaded "
 		<< m_passes.size() << " pass(es) from " << pack_dir
-		<< (m_material_hook_active ? " with a material hook" : "") << std::endl;
+		<< (has_active_material_hooks() ? " with a material hook" : "")
+		<< std::endl;
 	return true;
 }
 
 bool ShaderPack::loadMaterialHook(Client *client, const std::string &pack_dir,
-		const std::string &filename)
+		const std::string &filename, MaterialHook &hook)
 {
 	IWritableShaderSource *source = client->getShaderSource();
 	if (!source)
@@ -423,11 +480,12 @@ bool ShaderPack::loadMaterialHook(Client *client, const std::string &pack_dir,
 		return false;
 	}
 
-	const std::string shader_path = getShaderPath("nodes_shader",
+	const std::string shader_path = getShaderPath(hook.shader_name,
 			"opengl_fragment.glsl");
 	if (shader_path.empty()) {
-		warningstream << "Shader pack \"" << m_name << "\": built-in nodes "
-			"fragment shader not found; material hook disabled" << std::endl;
+		warningstream << "Shader pack \"" << m_name << "\": built-in "
+			<< hook.shader_name << " fragment shader not found; material hook "
+			"disabled" << std::endl;
 		return false;
 	}
 
@@ -438,47 +496,50 @@ bool ShaderPack::loadMaterialHook(Client *client, const std::string &pack_dir,
 		return false;
 	}
 
-	static const std::string marker = "// SHADERPACK_NODES_HOOK";
-	const size_t pos = original.find(marker);
+	const size_t pos = original.find(hook.marker);
 	if (pos == std::string::npos) {
 		warningstream << "Shader pack \"" << m_name << "\": marker \""
-			<< marker << "\" not found in the nodes shader; material hook "
-			"disabled" << std::endl;
+			<< hook.marker << "\" not found in \"" << hook.shader_name
+			<< "\"; material hook disabled" << std::endl;
 		return false;
 	}
 
 	std::string modified = original;
-	modified.replace(pos, marker.size(), snippet);
+	modified.replace(pos, hook.marker.size(), snippet);
 
-	source->insertSourceShader("nodes_shader", "opengl_fragment.glsl", modified);
+	source->insertSourceShader(hook.shader_name, "opengl_fragment.glsl",
+			modified);
 
 	try {
-		// Compile a representative water variant to reject broken snippets.
-		(void)source->getShader("nodes_shader", TILE_MATERIAL_WAVING_LIQUID_BASIC);
-		// Node shaders are compiled during content load, before the render
-		// pipeline is built. Rebuild the cached variants so they use the
-		// injected source and so feature-specific variants are validated too.
-		source->rebuildShaders();
-	} catch (const std::exception &e) {
-		source->insertSourceShader("nodes_shader", "opengl_fragment.glsl",
-				original);
-		try {
-			source->rebuildShaders();
-		} catch (const std::exception &e2) {
-			warningstream << "Shader pack \"" << m_name << "\": failed to "
-				"restore the built-in nodes shader: " << e2.what()
+		// Compile a representative variant to reject broken snippets. The
+		// cached shader variants are rebuilt once for all hooks afterwards.
+		if (hook.shader_name == "nodes_shader") {
+			(void)source->getShader("nodes_shader",
+					TILE_MATERIAL_WAVING_LIQUID_BASIC);
+		} else if (hook.shader_name == "object_shader") {
+			(void)source->getShader("object_shader", TILE_MATERIAL_BASIC,
+					NDT_NORMAL);
+		} else {
+			source->insertSourceShader(hook.shader_name,
+					"opengl_fragment.glsl", original);
+			warningstream << "Shader pack \"" << m_name << "\": unsupported "
+				"material hook shader \"" << hook.shader_name << "\""
 				<< std::endl;
+			return false;
 		}
-		warningstream << "Shader pack \"" << m_name << "\": material hook "
-			"failed to compile: " << e.what() << "; using the built-in nodes "
-			"shader" << std::endl;
+	} catch (const std::exception &e) {
+		source->insertSourceShader(hook.shader_name, "opengl_fragment.glsl",
+				original);
+		warningstream << "Shader pack \"" << m_name << "\": material hook \""
+			<< filename << "\" failed to compile for \"" << hook.shader_name
+			<< "\": " << e.what() << "; using the built-in shader" << std::endl;
 		return false;
 	}
 
-	m_material_hook_original = std::move(original);
-	m_material_hook_active = true;
+	hook.original = std::move(original);
+	hook.active = true;
 	infostream << "Shader pack \"" << m_name << "\": material hook \""
-		<< filename << "\" applied to the nodes shader" << std::endl;
+		<< filename << "\" applied to " << hook.shader_name << std::endl;
 	return true;
 }
 

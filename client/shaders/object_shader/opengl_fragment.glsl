@@ -5,6 +5,7 @@
 #endif
 
 uniform vec3 dayLight;
+uniform vec3 cameraPosition;
 uniform lowp vec4 fogColor;
 uniform float fogDistance;
 uniform float fogShadingParameter;
@@ -444,6 +445,7 @@ void main(void)
 	}
 #endif
 
+	// SHADERPACK_OBJECTS_HOOK
 	// Due to a bug in some (older ?) graphics stacks (possibly in the glsl compiler ?),
 	// the fog will only be rendered correctly if the last operation before the
 	// clamp() is an addition. Else, the clamp() seems to be ignored.

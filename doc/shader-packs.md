@@ -1,9 +1,9 @@
 # Shader packs
 
 Shader packs add custom post-processing passes to the built-in
-post-processing chain and/or a material hook to the nodes fragment shader.
-They are written in GLSL and implemented in C++, so there are no Lua callbacks
-in the render path.
+post-processing chain and/or a material hook to the nodes or object fragment
+shader. They are written in GLSL and implemented in C++, so there are no Lua
+callbacks in the render path.
 
 Post-processing passes can run in two modes:
 
@@ -13,8 +13,8 @@ Post-processing passes can run in two modes:
   cheaper and lets you use a pack without the built-in effects.
 
 Material hooks are independent of these modes and work with
-`enable_post_processing` both on and off. A pack may have passes, a material
-hook, or both.
+`enable_post_processing` both on and off. A pack may have passes, one or both
+material hooks, or any combination of these.
 
 ```ini
 enable_post_processing = true
@@ -56,9 +56,11 @@ shaderpacks/example/
 
 The built-in example is installed in `<share>/client/shaderpacks/example`.
 Material-only examples are installed in
-`<share>/client/shaderpacks/waterglow` (water-only) and
-`<share>/client/shaderpacks/rimlight` (all nodes; useful for testing on land).
-Copy one to `<user>/shaderpacks/` to modify it.
+`<share>/client/shaderpacks/waterglow` (water-only),
+`<share>/client/shaderpacks/rimlight` (all nodes; useful for testing on land)
+and `<share>/client/shaderpacks/entityrim` (entities, players and wielded
+items; useful for testing the object hook). Copy one to `<user>/shaderpacks/`
+to modify it.
 
 `waterglow` has no passes:
 
@@ -66,6 +68,14 @@ Copy one to `<user>/shaderpacks/` to modify it.
 shaderpacks/waterglow/
 ├── pack.conf
 └── water.frag
+```
+
+`entityrim` also has no passes and only an object hook:
+
+```
+shaderpacks/entityrim/
+├── pack.conf
+└── entity.frag
 ```
 
 ## pack.conf
@@ -88,9 +98,12 @@ vignette.uniform.strength = 0.7
 ```
 
 - `passes`: optional comma-separated list of pass names, executed in order.
-  A pack must have passes, a material hook (`nodes.fragment_hook`), or both.
+  A pack must have passes, a material hook (`nodes.fragment_hook` and/or
+  `objects.fragment_hook`), or both.
 - `nodes.fragment_hook`: optional GLSL file name inside the pack directory.
   See [Material hooks](#material-hooks) below.
+- `objects.fragment_hook`: optional GLSL file name inside the pack directory
+  for the object shader. See [Material hooks](#material-hooks) below.
 - `<pass>.vertex`, `<pass>.fragment`: shader file names inside the pack
   directory. Both are required.
 - `<pass>.scale`: output size relative to the screen, from `0.25` to `1.0`.
@@ -114,21 +127,33 @@ logged.
 ## Material hooks
 
 A pack can inject a small GLSL snippet into the built-in nodes fragment
-shader (blocks, plants, leaves and water). This affects the material itself
+shader (blocks, plants, leaves and water) and/or the built-in object fragment
+shader (entities, players and wielded items). This affects the material itself
 instead of the whole screen, so it works with `enable_post_processing` both on
 and off.
 
 ```ini
 nodes.fragment_hook = water.frag
+objects.fragment_hook = entity.frag
 ```
 
-- The value is a plain file name inside the pack directory. Path separators
+- Each value is a plain file name inside the pack directory. Path separators
   and absolute paths are rejected.
-- The snippet is inserted once at pack load at the marker
+- The nodes snippet is inserted once at pack load at the marker
   `// SHADERPACK_NODES_HOOK` in
   `client/shaders/nodes_shader/opengl_fragment.glsl`, immediately before fog
-  is applied. It runs after lighting and shadows, with the final material
-  color in `col`.
+  is applied.
+- The object snippet is inserted at the marker
+  `// SHADERPACK_OBJECTS_HOOK` in
+  `client/shaders/object_shader/opengl_fragment.glsl`, also immediately before
+  fog is applied.
+- Both snippets run after lighting and shadows, with the final material color
+  in `col`.
+- Both keys are optional and independent. A pack may configure either hook,
+  both hooks, no hook, or passes only.
+
+The node hook provides:
+
 - `col` (`vec4`, writable): current color. `col.rgb` is the material color;
   `col.a` is set to the texture alpha after the hook.
 - `base` (`vec4`): texture color.
@@ -145,9 +170,16 @@ nodes.fragment_hook = water.frag
   `ENABLE_DYNAMIC_SHADOWS`, `ENABLE_WAVING_WATER` and
   `MATERIAL_WATER_REFLECTIONS` are available conditionally.
 
+The object hook provides the same `col`, `base`, `varColor`, `vNormal`,
+`worldPosition`, `cameraPosition`, `cameraOffset`, `eyeVec`, `dayLight`,
+`fogColor`, `fogDistance`, `fogShadingParameter`, `animationTimer` and
+`MATERIAL_TYPE` values. In both shaders `worldPosition` is relative to
+`cameraOffset`, so the world-space view direction is
+`normalize(cameraPosition - (worldPosition + cameraOffset))`.
+
 The snippet must be valid GLSL 1.2 (desktop OpenGL) and GLSL ES 1.0 (OpenGL
 ES 2.0). It is pasted into `main()`, so keep variable names unique. The
-example only touches water:
+waterglow example only touches water:
 
 ```glsl
 #if MATERIAL_TYPE == TILE_MATERIAL_WAVING_LIQUID_BASIC || \
@@ -163,16 +195,24 @@ example only touches water:
 #endif
 ```
 
-Hooks are validated at pack load by compiling a representative water variant
-of the nodes shader and regenerating the node shader variants that were
-already cached during content loading. If the file is missing, the marker
-cannot be found, or compilation fails, the pack logs a warning and the
-built-in nodes shader is restored. Only the material hook is disabled:
+The `entityrim` example uses only the object hook to add a warm rim light:
+
+```glsl
+vec3 hook_view_dir = normalize(cameraPosition - (worldPosition + cameraOffset));
+float hook_facing = clamp(abs(dot(normalize(vNormal), hook_view_dir)), 0.0, 1.0);
+float hook_rim = pow(1.0 - hook_facing, 1.5);
+col.rgb += dayLight * vec3(1.0, 0.45, 0.15) * 0.8 * hook_rim;
+```
+
+Each hook is validated at pack load by compiling a representative variant: a
+water node variant for the nodes hook and a basic object variant for the
+object hook. The cached shader variants are then rebuilt once for all hooks,
+even when both are configured. If a snippet is missing, its marker cannot be
+found, or compilation fails, that hook logs a warning and its built-in shader
+is restored. If the combined rebuild fails, all hooks are restored and the
+built-in shaders are rebuilt again. Only the material hooks are disabled:
 post-processing passes from the same pack still work. A pack with neither
 usable passes nor a working material hook is rejected.
-
-Material hooks currently support only `nodes_shader`. Entity and player
-shaders are not affected.
 
 ## Available uniforms
 
@@ -194,8 +234,10 @@ float depth = texture2D(texture1, varTexCoord.st).r;
 float linear = min(1.0, 1.0 / (1.00001 - depth) / 1000.0);
 ```
 
-Packs only affect the 3D scene. The HUD, the wielded tool and the crosshair are
-drawn after the post-processing chain and stay unchanged.
+Post-processing passes only affect the 3D scene. The HUD, the wielded tool and
+the crosshair are drawn after the post-processing chain, so passes do not
+change them. An object material hook is different: it changes the object
+shader itself, so it can also affect wielded items.
 
 ## GLSL conventions
 
@@ -223,8 +265,9 @@ void main(void)
 ## Performance
 
 - Packs are parsed and compiled once when the render pipeline is created.
-  A material hook regenerates the cached node shader variants once at that
-  point, so it can add a short delay when entering a world.
+  Material hooks regenerate the cached shader variants once at that point
+  (a single rebuild even when both hooks are configured), so they can add a
+  short delay when entering a world.
 - Each pass is a single full-screen draw. There is no per-frame allocation
   and no Lua involvement.
 - Prefer `scale` below `1.0` for expensive effects, and keep the number of
@@ -240,11 +283,13 @@ void main(void)
   pack name matches the directory name.
 - Every pass needs `.vertex` and `.fragment` entries pointing at files that
   exist in the pack directory.
-- A pack without `passes` needs a working `nodes.fragment_hook`; otherwise it
-  is rejected.
-- A failed material hook falls back to the built-in nodes shader with a
-  warning. A broken hook does not crash the game or disable post-processing
-  passes from the same pack.
+- A pack without `passes` needs a working `nodes.fragment_hook` and/or
+  `objects.fragment_hook`; otherwise it is rejected.
+- A failed material hook falls back to the built-in nodes or object shader
+  with a warning. A broken hook does not crash the game, black-screen the
+  scene, or disable post-processing passes from the same pack.
+- `nodes.fragment_hook` affects blocks, plants, leaves and water;
+  `objects.fragment_hook` affects entities, players and wielded items.
 - Shader compile errors are reported in the log (`debug.txt`) as warnings; an
   invalid pass makes the pack ignored and the normal pipeline is used.
 - Invalid values, unknown inputs, missing files and out-of-range scales also
