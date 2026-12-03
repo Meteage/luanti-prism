@@ -1,10 +1,12 @@
 # Shader packs
 
 Shader packs add custom post-processing passes to the built-in
-post-processing chain and/or material effects to the nodes or object fragment
-shader. They are written in GLSL and implemented in C++, so there are no Lua
-callbacks in the render path. Material effects can be a GLSL hook, constants
-from `pack.conf` (`nodes.uniform.*` / `objects.uniform.*`), or both.
+post-processing chain and/or material effects to the nodes or object shader.
+They are written in GLSL and implemented in C++, so there are no Lua callbacks
+in the render path. Material effects can be a full shader replacement, a GLSL
+hook, constants from `pack.conf` (`nodes.uniform.*` /
+`objects.uniform.*`), or a combination of these. A full replacement takes
+precedence over a hook for the same shader.
 
 Post-processing passes can run in two modes:
 
@@ -13,9 +15,10 @@ Post-processing passes can run in two modes:
 - with `enable_post_processing = false`, only the pack passes run. This is
   cheaper and lets you use a pack without the built-in effects.
 
-Material hooks and material uniforms are independent of these modes and work
-with `enable_post_processing` both on and off. A pack may have passes, one or
-both material hooks, material uniforms, or any combination of these.
+Material effects are independent of these modes and work with
+`enable_post_processing` both on and off. A pack may have passes, one or both
+full material replacements, one or both material hooks, material uniforms, or
+any combination of these.
 
 ```ini
 enable_post_processing = true
@@ -58,10 +61,11 @@ shaderpacks/example/
 The built-in example is installed in `<share>/client/shaderpacks/example`.
 Material-only examples are installed in
 `<share>/client/shaderpacks/waterglow` (water-only),
-`<share>/client/shaderpacks/rimlight` (all nodes; useful for testing on land)
-and `<share>/client/shaderpacks/entityrim` (entities, players and wielded
-items; useful for testing the object hook). Copy one to `<user>/shaderpacks/`
-to modify it.
+`<share>/client/shaderpacks/rimlight` (all nodes; useful for testing on land),
+`<share>/client/shaderpacks/entityrim` (entities, players and wielded items;
+useful for testing the object hook) and `<share>/client/shaderpacks/terrainfull`
+(a full copy of the nodes shader with a warm tint). Copy one to
+`<user>/shaderpacks/` to modify it.
 
 `waterglow` has no passes:
 
@@ -77,6 +81,15 @@ shaderpacks/waterglow/
 shaderpacks/entityrim/
 ├── pack.conf
 └── entity.frag
+```
+
+`terrainfull` has no passes and replaces the complete nodes shader:
+
+```
+shaderpacks/terrainfull/
+├── pack.conf
+├── nodes.vert
+└── nodes.frag
 ```
 
 ## pack.conf
@@ -99,13 +112,23 @@ vignette.uniform.strength = 0.7
 ```
 
 - `passes`: optional comma-separated list of pass names, executed in order.
-  A pack must have passes, a material hook (`nodes.fragment_hook` and/or
-  `objects.fragment_hook`), or a material uniform
-  (`nodes.uniform.*` and/or `objects.uniform.*`).
+  A pack must have passes, a full material replacement
+  (`nodes.vertex`/`nodes.fragment` and/or
+  `objects.vertex`/`objects.fragment`), a material hook
+  (`nodes.fragment_hook` and/or `objects.fragment_hook`), or a material
+  uniform (`nodes.uniform.*` and/or `objects.uniform.*`).
+- `nodes.vertex`, `nodes.fragment`: optional GLSL file names inside the pack
+  directory that replace the built-in nodes shader. See
+  [Full material replacement](#full-material-replacement) below.
+- `objects.vertex`, `objects.fragment`: optional GLSL file names inside the
+  pack directory that replace the built-in object shader. See
+  [Full material replacement](#full-material-replacement) below.
 - `nodes.fragment_hook`: optional GLSL file name inside the pack directory.
-  See [Material hooks](#material-hooks) below.
+  Ignored with a warning when a full nodes replacement is active. See
+  [Material hooks](#material-hooks) below.
 - `objects.fragment_hook`: optional GLSL file name inside the pack directory
-  for the object shader. See [Material hooks](#material-hooks) below.
+  for the object shader. Ignored with a warning when a full object replacement
+  is active. See [Material hooks](#material-hooks) below.
 - `nodes.uniform.<name>`, `objects.uniform.<name>`: optional material
   constants. The value is exposed to the nodes or object shader as
   `u_<name>`. Supported types are detected from the value text: float (`0.7`),
@@ -131,6 +154,84 @@ a blurred copy back over the sharp scene.
 Passes ping-pong between two internal textures. If passes sharing the same
 output texture request different scales, the first one wins and a warning is
 logged.
+
+## Full material replacement
+
+Instead of injecting a snippet, a pack can replace the complete nodes or
+object shader. This is meant for packs that need their own lighting model or a
+modified copy of the built-in shader.
+
+```ini
+nodes.vertex = nodes.vert
+nodes.fragment = nodes.frag
+
+objects.vertex = objects.vert
+objects.fragment = objects.frag
+```
+
+- Each value is a plain file name inside the pack directory. Path separators,
+  `:` and absolute paths are rejected; the override is disabled with a warning.
+- Only the configured sides are replaced. A pack may provide only
+  `nodes.fragment`, only `objects.vertex`, or any other subset; the remaining
+  stages keep using the built-in shaders.
+- `nodes.*` replaces the nodes shader (terrain, plants, leaves and water).
+  `objects.*` replaces the object shader (entities, players and wielded items).
+- A full replacement may be used together with `nodes.uniform.*` /
+  `objects.uniform.*`. The uniforms are declared by the replacement shader as
+  `u_<name>` and set exactly as for hooks.
+- A pack may consist only of a full replacement. Passes, hooks and uniforms
+  are optional.
+- A full replacement replaces the whole shader, not just a fragment. It must
+  declare all inputs and uniforms it uses and handle every engine variant
+  (material types, shadows, fog, waving, and so on). The recommended starting
+  point is to copy the current built-in
+  `client/shaders/nodes_shader/opengl_vertex.glsl` and
+  `opengl_fragment.glsl` (or the object equivalents) and edit the copy. The
+  `terrainfull` example does exactly this.
+- A full replacement takes precedence over a fragment hook for the same
+  shader. If the full nodes replacement is active, `nodes.fragment_hook` is
+  skipped with a warning. Likewise for objects. A hook for the other shader,
+  material uniforms and post-processing passes still apply. If the full
+  replacement fails validation, it becomes inactive and a same-shader hook can
+  still be used.
+
+At pack load, the built-in vertex and fragment sources are saved, the pack
+sources are inserted, and a representative variant is compiled (a water node
+variant for nodes, a basic object variant for objects). If reading or
+compiling fails, that shader's built-in sources are restored, a warning is
+logged and the override is inactive. The built-in shader keeps rendering, so a
+broken full shader never crashes the game or black-screens the scene.
+
+After all overrides, hooks and material uniforms are applied, the shader cache
+is rebuilt exactly once. If that rebuild fails, all overrides and hooks are
+restored, material uniforms are cleared and the built-in shaders are rebuilt
+again. Post-processing passes from the same pack still work. If a later pass
+fails to compile, the same rollback happens and the pack is rejected.
+
+Validation only compiles one representative variant per shader. Cached
+variants are covered by the rebuild, but a feature that first appears at
+runtime may only be compiled later. The full shader must therefore handle all
+variants itself; starting from a copy of the built-in sources avoids this
+problem.
+
+The `terrainfull` example copies the built-in nodes shader and adds a warm
+tint before fog:
+
+```ini
+title = 完整地形替换示例
+description = 示例完整替换光影包：复制内置节点 shader 并加暖色地形色调。
+author = Luanti Neo
+
+nodes.vertex = nodes.vert
+nodes.fragment = nodes.frag
+```
+
+```glsl
+// Full-replacement example: warm terrain grade.
+col.rgb = mix(col.rgb, col.rgb * vec3(1.22, 1.0, 0.68), 0.5);
+```
+
+It has no passes, so it works with `enable_post_processing` both on and off.
 
 ## Material hooks
 
@@ -158,7 +259,9 @@ objects.fragment_hook = entity.frag
 - Both snippets run after lighting and shadows, with the final material color
   in `col`.
 - Both keys are optional and independent. A pack may configure either hook,
-  both hooks, no hook, or passes only.
+  both hooks, no hook, or passes and/or full replacements only.
+- A hook is skipped with a warning when a full replacement for the same shader
+  is active. See [Full material replacement](#full-material-replacement).
 
 The node hook provides:
 
@@ -222,13 +325,14 @@ conditionals.
 
 Each hook is validated at pack load by compiling a representative variant: a
 water node variant for the nodes hook and a basic object variant for the
-object hook. The cached shader variants are then rebuilt once for all hooks and
-material uniforms, even when both hooks are configured. If a snippet is
-missing, its marker cannot be found, or compilation fails, that hook logs a
-warning and its built-in shader is restored. If the combined rebuild fails, all
-hooks are restored, material uniforms are cleared, and the built-in shaders are
-rebuilt again. Only the material effects are disabled: post-processing passes
-from the same pack still work. A pack with no usable passes, material hook or
+object hook. The cached shader variants are then rebuilt once for all full
+replacements, hooks and material uniforms, even when several are configured.
+If a snippet is missing, its marker cannot be found, or compilation fails, that
+hook logs a warning and its built-in shader is restored. If the combined
+rebuild fails, all full replacements and hooks are restored, material uniforms
+are cleared, and the built-in shaders are rebuilt again. Only the material
+effects are disabled: post-processing passes from the same pack still work. A
+pack with no usable passes, full material replacement, material hook or
 material uniform is rejected.
 
 ## Material uniforms
@@ -255,8 +359,9 @@ uniform float u_strength;
 - Supported types are float (`0.7`), int (`4`), bool (`true`), vec3
   (`1.0, 0.8, 0.6`) and vec4 (`1, 0.8, 0.6, 1`). Parentheses around vectors are
   allowed, exactly as for pass uniforms.
-- A material uniform may be used with a material hook, without one, or
-  together with passes. A pack may consist only of material uniforms.
+- A material uniform may be used with a full replacement or a material hook,
+  without either, or together with passes. A pack may consist only of material
+  uniforms.
 - Values take effect when the pack is loaded: after entering a world, or when
   the material shaders are rebuilt. Editing `pack.conf` does not affect a
   running world; re-enter the world to apply the new values.
@@ -317,9 +422,10 @@ void main(void)
 ## Performance
 
 - Packs are parsed and compiled once when the render pipeline is created.
-  Material hooks and material uniforms regenerate the cached shader variants
-  once at that point (a single rebuild even when both hooks are configured), so
-  they can add a short delay when entering a world.
+  Full material replacements, material hooks and material uniforms regenerate
+  the cached shader variants once at that point (a single rebuild even when
+  several material effects are configured), so they can add a short delay when
+  entering a world.
 - Each pass is a single full-screen draw. Material uniforms only cache uniform
   locations and issue uniform calls. There is no per-frame allocation and no
   Lua involvement.
@@ -331,20 +437,25 @@ void main(void)
 ## Troubleshooting
 
 - Check that `shader_pack` is non-empty. `enable_post_processing` is optional:
-  when it is `false`, only the pack passes run. Material hooks run either way.
+  when it is `false`, only the pack passes run. Material effects run either way.
 - Make sure `pack.conf` exists in one of the two lookup paths and that the
   pack name matches the directory name.
 - Every pass needs `.vertex` and `.fragment` entries pointing at files that
-  exist in the pack directory.
-- A pack without `passes` needs a working `nodes.fragment_hook`,
-  `objects.fragment_hook`, or at least one material uniform; otherwise it is
-  rejected.
-- A failed material hook falls back to the built-in nodes or object shader
-  with a warning. A broken hook does not crash the game, black-screen the
-  scene, or disable post-processing passes from the same pack.
-- `nodes.fragment_hook` and `nodes.uniform.*` affect blocks, plants, leaves and
-  water; `objects.fragment_hook` and `objects.uniform.*` affect entities,
-  players and wielded items.
+  exist in the pack directory. Full replacements use `nodes.vertex` /
+  `nodes.fragment` and `objects.vertex` / `objects.fragment` instead.
+- A pack without `passes` needs a working full material replacement, a
+  material hook, or at least one material uniform; otherwise it is rejected.
+- A failed full material replacement or material hook falls back to the
+  built-in nodes or object shader with a warning. A broken shader does not
+  crash the game, black-screen the scene, or disable post-processing passes
+  from the same pack.
+- A full replacement for a shader skips its fragment hook with a warning. Do
+  not configure both unless the fallback to the hook after a failed
+  replacement is intended.
+- `nodes.vertex`, `nodes.fragment`, `nodes.fragment_hook` and
+  `nodes.uniform.*` affect blocks, plants, leaves and water; `objects.vertex`,
+  `objects.fragment`, `objects.fragment_hook` and `objects.uniform.*` affect
+  entities, players and wielded items.
 - A material uniform that does not change anything is usually not declared in
   the shader (or is optimized out). Check the `u_<name>` spelling and that the
   value changed before the last world entry. Invalid or empty material uniform

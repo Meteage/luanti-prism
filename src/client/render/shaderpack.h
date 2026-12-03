@@ -147,11 +147,28 @@ private:
 		bool active = false;
 	};
 
+	// A full replacement of one of the built-in material shaders.
+	struct MaterialOverride
+	{
+		std::string shader_name;
+		// Built-in sources, kept so the override can be rolled back if it is
+		// invalid or the pack turns out to be invalid later.
+		std::string original_vertex;
+		std::string original_fragment;
+		bool has_vertex = false;
+		bool has_fragment = false;
+		bool active = false;
+	};
+
 	ShaderPack() = default;
 
 	bool loadFromSetting(Client *client);
 	bool loadMaterialHook(Client *client, const std::string &pack_dir,
 			const std::string &filename, MaterialHook &hook);
+	bool loadMaterialOverride(Client *client, const std::string &pack_dir,
+			bool has_vertex, const std::string &vertex_file,
+			bool has_fragment, const std::string &fragment_file,
+			MaterialOverride &mat_override);
 	bool loadPass(const std::string &pack_dir, const std::string &pass_name,
 			const Settings &conf, Pass &pass,
 			std::vector<ShaderPackUniform> &uniforms);
@@ -162,6 +179,11 @@ private:
 	std::array<MaterialHook, 2> m_material_hooks = {{
 		{"nodes_shader", "// SHADERPACK_NODES_HOOK"},
 		{"object_shader", "// SHADERPACK_OBJECTS_HOOK"},
+	}};
+	// Supported full material replacements. They share the same rebuild.
+	std::array<MaterialOverride, 2> m_material_overrides = {{
+		{"nodes_shader"},
+		{"object_shader"},
 	}};
 };
 

@@ -367,8 +367,8 @@ bool ShaderPack::loadFromSetting(Client *client)
 		return false;
 	}
 
-	// `passes` is optional: a pack may consist of material hooks and/or
-	// material uniforms only.
+	// `passes` is optional: a pack may consist of full material overrides,
+	// material hooks and/or material uniforms only.
 	std::vector<std::string> pass_names;
 	std::string passes_value;
 	if (conf.getNoEx("passes", passes_value))
@@ -385,6 +385,34 @@ bool ShaderPack::loadFromSetting(Client *client)
 			conf.getNoEx("objects.fragment_hook", objects_hook_file);
 	if (objects_hook_configured)
 		objects_hook_file = trim_str(objects_hook_file);
+
+	std::string nodes_vertex_file;
+	const bool nodes_vertex_configured =
+			conf.getNoEx("nodes.vertex", nodes_vertex_file);
+	if (nodes_vertex_configured)
+		nodes_vertex_file = trim_str(nodes_vertex_file);
+
+	std::string nodes_fragment_file;
+	const bool nodes_fragment_configured =
+			conf.getNoEx("nodes.fragment", nodes_fragment_file);
+	if (nodes_fragment_configured)
+		nodes_fragment_file = trim_str(nodes_fragment_file);
+
+	std::string objects_vertex_file;
+	const bool objects_vertex_configured =
+			conf.getNoEx("objects.vertex", objects_vertex_file);
+	if (objects_vertex_configured)
+		objects_vertex_file = trim_str(objects_vertex_file);
+
+	std::string objects_fragment_file;
+	const bool objects_fragment_configured =
+			conf.getNoEx("objects.fragment", objects_fragment_file);
+	if (objects_fragment_configured)
+		objects_fragment_file = trim_str(objects_fragment_file);
+
+	const bool has_material_overrides_configured =
+			nodes_vertex_configured || nodes_fragment_configured ||
+			objects_vertex_configured || objects_fragment_configured;
 
 	std::vector<ShaderPackUniform> nodes_uniforms;
 	std::vector<ShaderPackUniform> objects_uniforms;
@@ -428,10 +456,11 @@ bool ShaderPack::loadFromSetting(Client *client)
 			!objects_uniforms.empty();
 
 	if (pass_names.empty() && !nodes_hook_configured &&
-			!objects_hook_configured && !has_material_uniforms) {
+			!objects_hook_configured && !has_material_overrides_configured &&
+			!has_material_uniforms) {
 		warningstream << "Shader pack \"" << pack_name << "\": needs "
-			"\"passes\", \"nodes.fragment_hook\", \"objects.fragment_hook\" "
-			"or material uniforms" << std::endl;
+			"\"passes\", a material hook, a full material override or "
+			"material uniforms" << std::endl;
 		return false;
 	}
 
@@ -446,6 +475,14 @@ bool ShaderPack::loadFromSetting(Client *client)
 	auto has_active_material_hooks = [&]() {
 		for (const MaterialHook &hook : m_material_hooks) {
 			if (hook.active)
+				return true;
+		}
+		return false;
+	};
+
+	auto has_active_material_overrides = [&]() {
+		for (const MaterialOverride &mat_override : m_material_overrides) {
+			if (mat_override.active)
 				return true;
 		}
 		return false;
@@ -467,14 +504,73 @@ bool ShaderPack::loadFromSetting(Client *client)
 		return restored;
 	};
 
-	// Install the material uniforms before the hooks are validated, so that
-	// the variants compiled below already receive their setters.
+	// Restore both built-in sources of all active full overrides. Restoring
+	// both sides is harmless and makes sure a partially applied override can
+	// never leak into the next pack load.
+	auto restore_material_overrides = [&]() {
+		bool restored = false;
+		for (MaterialOverride &mat_override : m_material_overrides) {
+			if (!mat_override.active)
+				continue;
+			source->insertSourceShader(mat_override.shader_name,
+					"opengl_vertex.glsl", mat_override.original_vertex);
+			source->insertSourceShader(mat_override.shader_name,
+					"opengl_fragment.glsl", mat_override.original_fragment);
+			mat_override.original_vertex.clear();
+			mat_override.original_fragment.clear();
+			mat_override.has_vertex = false;
+			mat_override.has_fragment = false;
+			mat_override.active = false;
+			restored = true;
+		}
+		return restored;
+	};
+
+	// Install the material uniforms before the overrides and hooks are
+	// validated, so that the variants compiled below already receive their
+	// setters.
 	bool material_uniforms_active = false;
 	if (has_material_uniforms) {
 		setMaterialUniforms(std::move(nodes_uniforms),
 				std::move(objects_uniforms));
 		material_uniforms_active = true;
 	}
+
+	// Apply and validate full material replacements before the hooks. A
+	// configured override that cannot be read or compiled is rolled back and
+	// only disables itself; other material effects can still work.
+	auto load_override = [&](bool has_vertex, const std::string &vertex_file,
+			const char *vertex_key, bool has_fragment,
+			const std::string &fragment_file, const char *fragment_key,
+			MaterialOverride &mat_override) {
+		if (has_vertex && !is_safe_filename(vertex_file)) {
+			warningstream << "Shader pack \"" << pack_name << "\": invalid \""
+				<< vertex_key << "\" file name \"" << vertex_file
+				<< "\"; full material override disabled" << std::endl;
+			return;
+		}
+		if (has_fragment && !is_safe_filename(fragment_file)) {
+			warningstream << "Shader pack \"" << pack_name << "\": invalid \""
+				<< fragment_key << "\" file name \"" << fragment_file
+				<< "\"; full material override disabled" << std::endl;
+			return;
+		}
+		if (!has_vertex && !has_fragment)
+			return;
+		if (!loadMaterialOverride(client, pack_dir, has_vertex, vertex_file,
+				has_fragment, fragment_file, mat_override)) {
+			// loadMaterialOverride() already logged the reason.
+		}
+	};
+	if (nodes_vertex_configured || nodes_fragment_configured)
+		load_override(nodes_vertex_configured, nodes_vertex_file,
+				"nodes.vertex", nodes_fragment_configured,
+				nodes_fragment_file, "nodes.fragment", m_material_overrides[0]);
+	if (objects_vertex_configured || objects_fragment_configured)
+		load_override(objects_vertex_configured, objects_vertex_file,
+				"objects.vertex", objects_fragment_configured,
+				objects_fragment_file, "objects.fragment",
+				m_material_overrides[1]);
 
 	// Apply and validate the material hooks before compiling the pack passes.
 	// A failed hook is rolled back and only disables that hook; existing or
@@ -490,22 +586,43 @@ bool ShaderPack::loadFromSetting(Client *client)
 			// loadMaterialHook() already logged the reason.
 		}
 	};
-	if (nodes_hook_configured)
-		load_hook("nodes.fragment_hook", nodes_hook_file, m_material_hooks[0]);
-	if (objects_hook_configured)
-		load_hook("objects.fragment_hook", objects_hook_file,
-				m_material_hooks[1]);
+	// A full replacement always wins over a fragment hook for the same
+	// shader. Applying both would inject the hook on top of a foreign shader.
+	if (nodes_hook_configured) {
+		if (m_material_overrides[0].active) {
+			warningstream << "Shader pack \"" << pack_name << "\": "
+				"\"nodes.fragment_hook\" ignored because a full nodes shader "
+				"override is active" << std::endl;
+		} else {
+			load_hook("nodes.fragment_hook", nodes_hook_file,
+					m_material_hooks[0]);
+		}
+	}
+	if (objects_hook_configured) {
+		if (m_material_overrides[1].active) {
+			warningstream << "Shader pack \"" << pack_name << "\": "
+				"\"objects.fragment_hook\" ignored because a full object "
+				"shader override is active" << std::endl;
+		} else {
+			load_hook("objects.fragment_hook", objects_hook_file,
+					m_material_hooks[1]);
+		}
+	}
 
-	// Rebuild once for all hooks and uniforms. The validation compiles above
-	// may return cached variants, so this is also what validates every cached
-	// variant and attaches the material setters to the node and object shaders.
-	if (has_active_material_hooks() || material_uniforms_active) {
+	// Rebuild once for all overrides, hooks and uniforms. The validation
+	// compiles above may return cached variants, so this is also what
+	// validates every cached variant and attaches the material setters to the
+	// node and object shaders.
+	if (has_active_material_overrides() || has_active_material_hooks() ||
+			material_uniforms_active) {
 		try {
 			source->rebuildShaders();
 		} catch (const std::exception &e) {
 			warningstream << "Shader pack \"" << pack_name << "\": failed to "
-				"rebuild shaders for the material hooks or uniforms: "
-				<< e.what() << "; using the built-in shaders" << std::endl;
+				"rebuild shaders for the material overrides, hooks or "
+				"uniforms: " << e.what() << "; using the built-in shaders"
+				<< std::endl;
+			restore_material_overrides();
 			restore_material_hooks();
 			if (material_uniforms_active) {
 				clearMaterialUniforms();
@@ -521,32 +638,34 @@ bool ShaderPack::loadFromSetting(Client *client)
 		}
 	}
 
-	if (pass_names.empty() && !has_active_material_hooks() &&
-			!material_uniforms_active) {
+	if (pass_names.empty() && !has_active_material_overrides() &&
+			!has_active_material_hooks() && !material_uniforms_active) {
 		warningstream << "Shader pack \"" << pack_name << "\": has no usable "
-			"passes, material hook or material uniform" << std::endl;
+			"passes, material override, material hook or material uniform"
+			<< std::endl;
 		m_passes.clear();
 		return false;
 	}
 
 	auto rollback_material_shaders = [&]() {
-		const bool restored = restore_material_hooks();
+		const bool restored_overrides = restore_material_overrides();
+		const bool restored_hooks = restore_material_hooks();
 		const bool had_uniforms = material_uniforms_active;
 		if (had_uniforms) {
 			clearMaterialUniforms();
 			material_uniforms_active = false;
 		}
-		if (!restored && !had_uniforms)
+		if (!restored_overrides && !restored_hooks && !had_uniforms)
 			return;
 		// Delete the materials compiled during validation, otherwise they
-		// would keep the injected hook or uniforms alive even though the pack
-		// was rejected.
+		// would keep the injected override, hook or uniforms alive even though
+		// the pack was rejected.
 		try {
 			source->rebuildShaders();
 		} catch (const std::exception &e) {
 			warningstream << "Shader pack \"" << m_name << "\": failed to "
-				"disable the material hooks or uniforms: " << e.what()
-				<< std::endl;
+				"disable the material overrides, hooks or uniforms: "
+				<< e.what() << std::endl;
 		}
 	};
 
@@ -599,6 +718,8 @@ bool ShaderPack::loadFromSetting(Client *client)
 
 	infostream << "Shader pack \"" << m_name << "\": loaded "
 		<< m_passes.size() << " pass(es) from " << pack_dir;
+	if (has_active_material_overrides())
+		infostream << " with a full material override";
 	if (has_active_material_hooks())
 		infostream << " with a material hook";
 	if (material_uniforms_active)
@@ -722,6 +843,116 @@ bool ShaderPack::loadMaterialHook(Client *client, const std::string &pack_dir,
 	hook.active = true;
 	infostream << "Shader pack \"" << m_name << "\": material hook \""
 		<< filename << "\" applied to " << hook.shader_name << std::endl;
+	return true;
+}
+
+bool ShaderPack::loadMaterialOverride(Client *client,
+		const std::string &pack_dir, bool has_vertex,
+		const std::string &vertex_file, bool has_fragment,
+		const std::string &fragment_file, MaterialOverride &mat_override)
+{
+	IWritableShaderSource *source = client->getShaderSource();
+	if (!source)
+		return false;
+
+	// Keep both built-in sources so either side can be restored, even if the
+	// pack only replaces one of them.
+	const std::string vertex_path = getShaderPath(mat_override.shader_name,
+			"opengl_vertex.glsl");
+	const std::string fragment_path = getShaderPath(mat_override.shader_name,
+			"opengl_fragment.glsl");
+	if (vertex_path.empty() || fragment_path.empty()) {
+		warningstream << "Shader pack \"" << m_name << "\": built-in "
+			<< mat_override.shader_name << " vertex or fragment shader not "
+			"found; full material override disabled" << std::endl;
+		return false;
+	}
+
+	std::string original_vertex, original_fragment;
+	if (!read_file(vertex_path, original_vertex) ||
+			!read_file(fragment_path, original_fragment)) {
+		warningstream << "Shader pack \"" << m_name
+			<< "\": cannot read the built-in " << mat_override.shader_name
+			<< " shader; full material override disabled" << std::endl;
+		return false;
+	}
+
+	std::string files;
+	if (has_vertex)
+		files = vertex_file;
+	if (has_vertex && has_fragment)
+		files += ", ";
+	if (has_fragment)
+		files += fragment_file;
+
+	std::string vertex_source, fragment_source;
+	if (has_vertex) {
+		const std::string path = pack_dir + DIR_DELIM + vertex_file;
+		if (!fs::PathExists(path) || !read_file(path, vertex_source)) {
+			warningstream << "Shader pack \"" << m_name << "\": cannot read \""
+				<< path << "\"; full material override disabled" << std::endl;
+			return false;
+		}
+	}
+	if (has_fragment) {
+		const std::string path = pack_dir + DIR_DELIM + fragment_file;
+		if (!fs::PathExists(path) || !read_file(path, fragment_source)) {
+			warningstream << "Shader pack \"" << m_name << "\": cannot read \""
+				<< path << "\"; full material override disabled" << std::endl;
+			return false;
+		}
+	}
+
+	// Nothing is inserted before all files were read successfully, so an
+	// invalid pack cannot leave a half-applied override behind.
+	if (has_vertex) {
+		source->insertSourceShader(mat_override.shader_name,
+				"opengl_vertex.glsl", vertex_source);
+	}
+	if (has_fragment) {
+		source->insertSourceShader(mat_override.shader_name,
+				"opengl_fragment.glsl", fragment_source);
+	}
+
+	auto restore_original = [&]() {
+		source->insertSourceShader(mat_override.shader_name,
+				"opengl_vertex.glsl", original_vertex);
+		source->insertSourceShader(mat_override.shader_name,
+				"opengl_fragment.glsl", original_fragment);
+	};
+
+	try {
+		// Compile a representative variant to reject broken shaders. Cached
+		// variants are rebuilt once for all material effects afterwards.
+		if (mat_override.shader_name == "nodes_shader") {
+			(void)source->getShader("nodes_shader",
+					TILE_MATERIAL_WAVING_LIQUID_BASIC);
+		} else if (mat_override.shader_name == "object_shader") {
+			(void)source->getShader("object_shader", TILE_MATERIAL_BASIC,
+					NDT_NORMAL);
+		} else {
+			restore_original();
+			warningstream << "Shader pack \"" << m_name << "\": unsupported "
+				"full material override shader \"" << mat_override.shader_name
+				<< "\"" << std::endl;
+			return false;
+		}
+	} catch (const std::exception &e) {
+		restore_original();
+		warningstream << "Shader pack \"" << m_name << "\": full material "
+			"override \"" << files << "\" failed to compile for \""
+			<< mat_override.shader_name << "\": " << e.what()
+			<< "; using the built-in shader" << std::endl;
+		return false;
+	}
+
+	mat_override.original_vertex = std::move(original_vertex);
+	mat_override.original_fragment = std::move(original_fragment);
+	mat_override.has_vertex = has_vertex;
+	mat_override.has_fragment = has_fragment;
+	mat_override.active = true;
+	infostream << "Shader pack \"" << m_name << "\": full material override \""
+		<< files << "\" applied to " << mat_override.shader_name << std::endl;
 	return true;
 }
 
