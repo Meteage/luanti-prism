@@ -30,6 +30,7 @@ Clouds::Clouds(scene::ISceneManager* mgr, IShaderSource *ssrc,
 		u32 seed
 ):
 	scene::ISceneNode(mgr->getRootSceneNode(), mgr, id),
+	m_shader_source(ssrc),
 	m_seed(seed)
 {
 	assert(ssrc);
@@ -37,10 +38,7 @@ Clouds::Clouds(scene::ISceneManager* mgr, IShaderSource *ssrc,
 	m_material.BackfaceCulling = true;
 	m_material.FogEnable = true;
 	m_material.AntiAliasing = video::EAAM_SIMPLE;
-	{
-		auto sid = ssrc->getShaderRaw("cloud_shader", true);
-		m_material.MaterialType = ssrc->getShaderInfo(sid).material;
-	}
+	refreshShaderMaterial();
 
 	m_params = SkyboxDefaults::getCloudDefaults();
 
@@ -456,6 +454,14 @@ void Clouds::update(const v3f &camera_p, const video::SColorf &color_diffuse)
 			m_camera_inside_cloud = filled;
 		}
 	}
+}
+
+void Clouds::refreshShaderMaterial()
+{
+	if (!m_shader_source)
+		return;
+	u32 sid = m_shader_source->getShaderRaw("cloud_shader", true);
+	m_material.MaterialType = m_shader_source->getShaderInfo(sid).material;
 }
 
 void Clouds::readSettings()

@@ -463,6 +463,12 @@ bool Game::startup(volatile std::sig_atomic_t *kill,
 
 	m_rendering_engine->initialize(client, hud);
 
+	// Loading a shader pack rebuilds the shader source, which can change the
+	// cloud material ID after Clouds was constructed. Refresh it before the
+	// first frame so the cloud keeps its transparency/material state.
+	if (clouds)
+		clouds->refreshShaderMaterial();
+
 	m_game_formspec.init(client, m_rendering_engine, input);
 
 	return true;

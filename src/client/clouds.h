@@ -75,6 +75,9 @@ public:
 
 	void readSettings();
 
+	/// Refresh the cloud material ID after the shader source was rebuilt.
+	void refreshShaderMaterial();
+
 	void setDensity(float density)
 	{
 		if (m_params.density == density)
@@ -154,6 +157,7 @@ private:
 	}
 
 	video::SMaterial m_material;
+	IShaderSource *m_shader_source = nullptr;
 	irr_ptr<scene::SMeshBuffer> m_meshbuffer;
 	// Value of m_origin at the time the mesh was last updated
 	v2f m_mesh_origin;
