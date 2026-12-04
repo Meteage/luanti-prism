@@ -2072,6 +2072,10 @@ profiler_print_interval (Engine profiling data print interval) int 0 0
 
 [*Advanced]
 
+#    Enable the LuaJIT JIT compiler. Disabling it is slower but can work around
+#    architecture-specific LuaJIT crashes with large games/mods.
+lua_jit (LuaJIT compiler) bool true
+
 [**Graphics] [client]
 
 #    Enables debug and error-checking in the OpenGL driver.

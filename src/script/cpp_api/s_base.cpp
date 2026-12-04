@@ -12,6 +12,7 @@
 #include "filesys.h"
 #include "porting.h"
 #include "server.h"
+#include "settings.h"
 #if CHECK_CLIENT_BUILD()
 #include "client/client.h"
 #include "client/mod_vfs.h"
@@ -92,6 +93,13 @@ ScriptApiBase::ScriptApiBase(ScriptingType type):
 
 	m_luastack = luaL_newstate();
 	FATAL_ERROR_IF(!m_luastack, "luaL_newstate() failed");
+
+#if USE_LUAJIT
+	// Allow disabling the JIT compiler, e.g. to work around architecture-
+	// specific LuaJIT crashes with large mods.
+	if (!g_settings->getBool("lua_jit"))
+		luaJIT_setmode(m_luastack, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF);
+#endif
 
 	lua_atpanic(m_luastack, &luaPanic);
 
