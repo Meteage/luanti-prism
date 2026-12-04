@@ -14,6 +14,7 @@
 #include "client/mesh_generator_thread.h"
 #include "client/particles.h"
 #include "client/renderingengine.h"
+#include "client/render/shaderpack.h"
 #include "client/sound.h"
 #include "client/texturesource.h"
 #include "camera.h"
@@ -1916,6 +1917,10 @@ void Client::afterContentReceived()
 	infostream<<"- Rebuilding shaders"<<std::endl;
 	m_rendering_engine->draw_load_screen(wstrgettext("Rebuilding shaders..."),
 			guienv, m_tsrc, 0, 68);
+	// Apply the shader pack before the content rebuild below, so the hooks are
+	// part of the single rebuild and no material ID caches can go stale.
+	shaderpack::preload(this);
+
 	m_shsrc->rebuildShaders();
 
 	infostream<<"- Updating node aliases"<<std::endl;

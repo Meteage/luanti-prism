@@ -86,10 +86,15 @@ public:
 	 * Load and compile the pack configured by the `shader_pack` setting.
 	 *
 	 * @param client client used to access the shader source
+	 * @param defer_rebuild if true, material hooks/uniforms/overrides are
+	 *        applied but the shader source is not rebuilt. The caller must
+	 *        perform the rebuild afterwards (used during content load, before
+	 *        scene objects cache material IDs).
 	 * @return a loaded pack, or nullptr if the setting is empty or the pack is
 	 *         invalid. Errors are logged as warnings and never throw.
 	 */
-	static std::unique_ptr<ShaderPack> load(Client *client);
+	static std::unique_ptr<ShaderPack> load(Client *client,
+			bool defer_rebuild = false);
 
 	~ShaderPack() = default;
 
@@ -174,6 +179,7 @@ private:
 			std::vector<ShaderPackUniform> &uniforms);
 
 	std::string m_name;
+	bool m_defer_rebuild = false;
 	std::vector<Pass> m_passes;
 	// Supported material hooks. Both snippets share a single shader rebuild.
 	std::array<MaterialHook, 2> m_material_hooks = {{
@@ -186,5 +192,18 @@ private:
 		{"object_shader"},
 	}};
 };
+
+/**
+ * Load the configured pack for the upcoming render pipeline.
+ *
+ * Must be called after the client content and shaders are available, but
+ * before scene objects (clouds, sky, HUD, ...) cache shader material IDs.
+ * The returned object is owned by the shaderpack module and is reused by
+ * addPostProcessing()/addShaderPackOnly().
+ */
+void preload(Client *client);
+
+/// The pack loaded by preload(), or nullptr if none is active.
+ShaderPack *getPreloaded();
 
 } // namespace shaderpack

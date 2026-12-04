@@ -38,6 +38,8 @@ MaterialUniformStore &materialUniformStore()
 	return store;
 }
 
+std::unique_ptr<ShaderPack> g_preloaded_pack;
+
 /**
  * Sets the constants declared in pack.conf as `u_<name>` uniforms.
  *
@@ -311,14 +313,28 @@ IShaderUniformSetter *MaterialUniformFactory::create(const std::string &name)
 	return nullptr;
 }
 
-std::unique_ptr<ShaderPack> ShaderPack::load(Client *client)
+std::unique_ptr<ShaderPack> ShaderPack::load(Client *client,
+		bool defer_rebuild)
 {
 	if (!client)
 		return nullptr;
 	std::unique_ptr<ShaderPack> pack(new ShaderPack());
+	pack->m_defer_rebuild = defer_rebuild;
 	if (!pack->loadFromSetting(client))
 		return nullptr;
 	return pack;
+}
+
+void preload(Client *client)
+{
+	// The content load rebuilds all shaders immediately after this, so defer
+	// the rebuild to avoid rebuilding twice while material users appear.
+	g_preloaded_pack = ShaderPack::load(client, true);
+}
+
+ShaderPack *getPreloaded()
+{
+	return g_preloaded_pack.get();
 }
 
 bool ShaderPack::loadFromSetting(Client *client)
@@ -613,8 +629,9 @@ bool ShaderPack::loadFromSetting(Client *client)
 	// compiles above may return cached variants, so this is also what
 	// validates every cached variant and attaches the material setters to the
 	// node and object shaders.
-	if (has_active_material_overrides() || has_active_material_hooks() ||
-			material_uniforms_active) {
+	if (!m_defer_rebuild &&
+			(has_active_material_overrides() || has_active_material_hooks() ||
+			material_uniforms_active)) {
 		try {
 			source->rebuildShaders();
 		} catch (const std::exception &e) {
@@ -659,13 +676,16 @@ bool ShaderPack::loadFromSetting(Client *client)
 			return;
 		// Delete the materials compiled during validation, otherwise they
 		// would keep the injected override, hook or uniforms alive even though
-		// the pack was rejected.
-		try {
-			source->rebuildShaders();
-		} catch (const std::exception &e) {
-			warningstream << "Shader pack \"" << m_name << "\": failed to "
-				"disable the material overrides, hooks or uniforms: "
-				<< e.what() << std::endl;
+		// the pack was rejected. A deferred preload is followed by the normal
+		// content rebuild, which covers this case.
+		if (!m_defer_rebuild) {
+			try {
+				source->rebuildShaders();
+			} catch (const std::exception &e) {
+				warningstream << "Shader pack \"" << m_name << "\": failed to "
+					"disable the material overrides, hooks or uniforms: "
+					<< e.what() << std::endl;
+			}
 		}
 	};
 

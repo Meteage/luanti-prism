@@ -292,9 +292,9 @@ RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep
 		effect->setRenderTarget(pipeline->createOwned<TextureBufferOutput>(buffer, TEXTURE_FXAA));
 	}
 
-	// Load and compile the shader pack before touching the final step, so that
-	// a broken pack can be ignored without changing the pipeline.
-	auto shader_pack = shaderpack::ShaderPack::load(client);
+	// The pack was preloaded by Game before scene objects were created, so no
+	// shader rebuild happens after they cache material IDs.
+	auto *shader_pack = shaderpack::getPreloaded();
 
 	// final merge
 	shader_id = client->getShaderSource()->getShaderRaw("second_stage");
@@ -330,9 +330,10 @@ RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep
 RenderStep *addShaderPackOnly(RenderPipeline *pipeline, RenderStep *previousStep,
 		v2f scale, Client *client)
 {
-	// Loading applies the material hook (if any). A material-only pack needs
-	// no render target here: the built-in step keeps drawing to the screen.
-	auto shader_pack = shaderpack::ShaderPack::load(client);
+	// The pack was preloaded by Game before scene objects were created. A
+	// material-only pack needs no render target here: the built-in step keeps
+	// drawing to the screen.
+	auto *shader_pack = shaderpack::getPreloaded();
 	if (!shader_pack || !shader_pack->hasPasses())
 		return previousStep;
 
