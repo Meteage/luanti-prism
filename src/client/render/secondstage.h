@@ -33,6 +33,29 @@ public:
 	 * @param value true to enable the bilinear filter, false to disable
 	 */
 	void setBilinearFilter(u8 index, bool value);
+
+	/**
+	 * Configure the texture wrap mode for a specific texture layer.
+	 *
+	 * @param index Index of the texture layer
+	 * @param repeat true for repeat, false for clamp-to-edge
+	 */
+	void setTextureWrap(u8 index, bool repeat);
+
+	/// Set the depth comparison function (ECFN_DISABLED turns the test off).
+	void setZBuffer(video::E_COMPARISON_FUNC value);
+	/// Set depth writing (EZW_OFF disables it).
+	void setZWriteEnable(video::E_ZWRITE value);
+	/// Set front/back face culling. Both false disables culling.
+	void setCull(bool backface, bool frontface);
+	/**
+	 * Configure blending for the pass shader material.
+	 *
+	 * @param enabled false disables blending
+	 * @param additive true for src*1 + dst*1, false for standard src-alpha
+	 */
+	void setBlendMode(bool enabled, bool additive);
+
 private:
 	u32 shader_id;
 	std::vector<u8> texture_map;

@@ -264,9 +264,9 @@ and only log a deprecation warning once per pack; they are not rejected.
 
 Version 2 builds on the same pipeline: a full-screen pass list in `passes`, the
 existing ping-pong textures, and the existing material hooks and replacements.
-Namespaced buffer, texture and stage keys are parsed and validated now, but
-they do not add render targets, bind textures or change render state yet. The
-tables below mark what is usable today and what arrives with later phases.
+It adds named buffers, pass render controls and stage ordering inside the pack
+chain. Texture loading/binding, multiple render targets and the scene G-buffer
+are still later work; the tables below mark what is usable today.
 
 ### Version key
 
@@ -282,35 +282,39 @@ tables below mark what is usable today and what arrives with later phases.
 | `pass.<name>.vertex` | GLSL file | Implemented. |
 | `pass.<name>.fragment` | GLSL file | Implemented. |
 | `pass.<name>.scale` | number, `0.25` to `1.0` | Implemented. |
-| `pass.<name>.inputs` | comma-separated inputs | Implemented for `scene`, `original`, `depth`. |
-| `pass.<name>.stage` | `prepare`, `begin`, `deferred`, `composite`, `final`, `end` | Parsed only; stage ordering arrives in Phase 2. |
-| `pass.<name>.clear` | `true` / `false` | Parsed only; Phase 2. |
-| `pass.<name>.blend` | `off`, `alpha`, `add` | Parsed only; Phase 2. |
-| `pass.<name>.depth_test` | `off`, `less`, `lequal` | Parsed only; Phase 2. |
-| `pass.<name>.depth_write` | `true` / `false` | Parsed only; Phase 2. |
-| `pass.<name>.cull` | `off`, `back`, `front` | Parsed only; Phase 2. |
-| `pass.<name>.output` | `buffer.<name>` or a comma-separated list | Parsed only; named buffers arrive in Phase 2. |
-| `pass.<name>.textures` | comma-separated texture names | Parsed only; texture binding arrives in Wave 2. |
+| `pass.<name>.inputs` | comma-separated inputs | Implemented for `scene`, `original`, `depth`, `buffer.<name>` and `history.<name>`. |
+| `pass.<name>.stage` | `prepare`, `begin`, `deferred`, `composite`, `final`, `end` | Implemented as ordering inside the pack chain. All stages still run after `second_stage`; pre-3D prepare/begin needs the Phase 2 stage graph. |
+| `pass.<name>.clear` | `true` / `false` | Implemented. |
+| `pass.<name>.blend` | `off`, `alpha`, `add` | Implemented. |
+| `pass.<name>.depth_test` | `off`, `less`, `lequal` | Implemented. |
+| `pass.<name>.depth_write` | `true` / `false` | Implemented. |
+| `pass.<name>.cull` | `off`, `back`, `front` | Implemented. |
+| `pass.<name>.output` | `buffer.<name>` or a comma-separated list | Single named output implemented. Multiple outputs need Phase 2 MRT; the parser warns and only the first is rendered. |
+| `pass.<name>.textures` | comma-separated texture names | Parsed only; texture binding is P1-E/Wave 2B. |
 | `pass.<name>.uniform.<name>` | constant value | Implemented. |
 
 If `passes` is omitted, pass names are collected from the
 `pass.<name>.vertex` / `pass.<name>.fragment` keys and run in alphabetical
 order, because the config file has no ordering information.
 
-`normal` and `shadow` inputs are reserved for Phase 2. They are not bound yet;
-only `scene`, `original` and `depth` work in this phase. Every pass still runs
-as a full-screen draw in `passes` order, using the existing ping-pong textures;
-`output`, `stage`, `blend`, `depth_*` and `cull` do not affect rendering yet.
+`normal` and `shadow` inputs are reserved for Phase 2. They are not bound yet.
+Besides the built-in inputs, `buffer.<name>` reads a named buffer and
+`history.<name>` explicitly reads its previous-frame slot. Passes without a
+`pass.<name>.output` use the existing ping-pong textures.
 
 ### Buffer and texture keys
 
-These keys are parsed and validated now. Render-target creation, history buffers
-and texture binding arrive in Phase 2 / Wave 2. Declaring them does not change
-the image today.
+Named buffers are real render targets: `buffer.<name>.scale/format/filter/wrap/clear`
+control their target and sampling. A pass writes one with
+`pass.<name>.output = buffer.<name>`. `history = true` allocates a second slot:
+inputs read the previous slot, outputs write the current slot, and both are
+swapped at the end of the frame. Reading a history buffer that was never
+written is undefined; fade it in instead of relying on initial contents.
+Multiple render targets and the scene G-buffer are not implemented yet.
 
 | Key | Value |
 |---|---|
-| `buffer.<name>.scale` | number |
+| `buffer.<name>.scale` | number, `> 0` |
 | `buffer.<name>.format` | `rgba8`, `rgba16f`, `r16f`, ... |
 | `buffer.<name>.filter` | `nearest`, `linear` |
 | `buffer.<name>.wrap` | `clamp`, `repeat` |
@@ -320,8 +324,9 @@ the image today.
 | `texture.<name>.filter` | `nearest`, `linear` |
 | `texture.<name>.wrap` | `clamp`, `repeat` |
 
-Do not rely on `buffer.*` or `texture.*` in a pack that must render correctly in
-this phase. There is no MRT, G-buffer, history or package texture binding yet.
+`texture.*` is parsed and validated, but package texture loading/binding is
+still P1-E/Wave 2B. Named buffers are supported now; do not rely on MRT,
+G-buffer contents or package textures yet.
 
 ### Uniforms and parameter metadata
 
@@ -799,10 +804,10 @@ void main(void)
 - A version 2 pack with both `pass.grade.fragment` and `grade.fragment` uses the
   version 2 key. A version 1 key that is still read only logs a deprecation
   warning once; it is not an error.
-- `pass.<name>.stage`, `clear`, `blend`, `depth_test`, `depth_write`, `cull`,
-  `output` and `textures`, plus `buffer.*` and `texture.*`, are accepted and
-  validated but do not change rendering in this phase. If a pack depends on
-  them, it will not look as intended until Phase 2 / Wave 2.
+- `stage`, `clear`, `blend`, `depth_test`, `depth_write`, `cull`, `output` and
+  named `buffer.*` targets are implemented. `pass.textures` / `texture.*` are
+  still parsed only, and multiple outputs (MRT) are Phase 2. All stages still
+  run after `second_stage`; pre-3D `prepare`/`begin` is Phase 2.
 - An `#include` path must be relative to the pack directory. A leading `/`, a
   drive letter, a backslash, `..`, a missing file or a cycle is an error. Large
   include trees are rejected after 16 levels, 64 files or 1 MB.

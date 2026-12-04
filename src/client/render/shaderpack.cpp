@@ -46,6 +46,14 @@ MaterialUniformStore &materialUniformStore()
 std::unique_ptr<ShaderPack> g_preloaded_pack;
 ShaderPackReport g_last_report;
 
+/// Concrete no-op step used to absorb a caller's final-target assignment when
+/// the last pack pass writes to an explicit named buffer instead of the screen.
+class NoOpStep final : public TrivialRenderStep
+{
+public:
+	void run(PipelineContext &) override {}
+};
+
 // Defined below; used by the uniform setters above their definitions.
 const char *uniform_type_name(ShaderPackUniform::Type type);
 bool set_uniform_value(const ShaderPackUniform &uniform,
@@ -486,6 +494,41 @@ bool parse_buffer_format(const std::string &text, ShaderPackBufferFormat &out)
 	else if (value == "r32f") out = ShaderPackBufferFormat::R32F;
 	else return false;
 	return true;
+}
+
+/// Map a parsed `buffer.<name>.format` to the closest Irrlicht color format.
+/// Some names have no exact equivalent; those are documented here and checked
+/// against the driver before the texture is created.
+video::ECOLOR_FORMAT buffer_format_to_irr(ShaderPackBufferFormat format)
+{
+	switch (format) {
+	case ShaderPackBufferFormat::RGBA8: return video::ECF_A8R8G8B8;
+	case ShaderPackBufferFormat::RGBA16F: return video::ECF_A16B16G16R16F;
+	case ShaderPackBufferFormat::R16F: return video::ECF_R16F;
+	case ShaderPackBufferFormat::R8: return video::ECF_R8;
+	case ShaderPackBufferFormat::RG8: return video::ECF_R8G8;
+	case ShaderPackBufferFormat::RGB8: return video::ECF_R8G8B8;
+	// There is no normalized RGBA16 render-target format; use the float
+	// variant and let the driver check decide.
+	case ShaderPackBufferFormat::RGBA16: return video::ECF_A16B16G16R16F;
+	case ShaderPackBufferFormat::RGBA32F: return video::ECF_A32B32G32R32F;
+	case ShaderPackBufferFormat::R32F: return video::ECF_R32F;
+	}
+	return video::ECF_A8R8G8B8;
+}
+
+bool buffer_format_is_float(ShaderPackBufferFormat format)
+{
+	switch (format) {
+	case ShaderPackBufferFormat::RGBA16F:
+	case ShaderPackBufferFormat::R16F:
+	case ShaderPackBufferFormat::RGBA16:
+	case ShaderPackBufferFormat::RGBA32F:
+	case ShaderPackBufferFormat::R32F:
+		return true;
+	default:
+		return false;
+	}
 }
 
 const char *uniform_type_name(ShaderPackUniform::Type type)
@@ -1375,12 +1418,15 @@ bool ShaderPack::parseBuffers(const Settings &conf,
 		}
 	}
 
+	if (m_buffers.size() > MAX_NAMED_BUFFERS) {
+		addError("declares " + std::to_string(m_buffers.size()) +
+				" buffers, but at most " +
+				std::to_string(MAX_NAMED_BUFFERS) + " are supported");
+		ok = false;
+	}
+
 	for (const auto &entry : m_buffers)
 		m_report.buffers.push_back(entry.first);
-	if (!m_buffers.empty()) {
-		addUnsupported("buffer.<name>.* is parsed and stored; named render "
-				"targets are implemented in Phase 2");
-	}
 	return ok;
 }
 
@@ -1463,8 +1509,8 @@ bool ShaderPack::parseTextures(const Settings &conf,
 		m_report.textures.push_back(entry.first);
 	}
 	if (!m_textures.empty()) {
-		addUnsupported("texture.<name>.* is parsed and stored; pack textures "
-				"are bound in Wave 2");
+		addUnsupported("texture.<name>.* is parsed and stored; pack texture "
+				"loading and pass binding are implemented in P1-E");
 	}
 	return ok;
 }
@@ -2068,6 +2114,23 @@ bool ShaderPack::loadFromSetting(Client *client)
 		m_report.compiled_variants.push_back("pass." + pass.name);
 	}
 
+	// Order the pack chain by stage, preserving the configured order within a
+	// stage. All stages still run after the built-in second_stage; running
+	// prepare/begin before the 3D scene needs the Phase 2 stage graph.
+	const bool uses_stage_ordering = std::any_of(m_passes.begin(),
+			m_passes.end(), [](const Pass &pass) {
+				return pass.stage != Pass::Stage::COMPOSITE;
+			});
+	std::stable_sort(m_passes.begin(), m_passes.end(),
+			[](const Pass &a, const Pass &b) {
+				return static_cast<int>(a.stage) <
+						static_cast<int>(b.stage);
+			});
+	if (uses_stage_ordering) {
+		addUnsupported("pass stage ordering is applied inside the pack chain, "
+				"but prepare/begin still run after the 3D scene until Phase 2");
+	}
+
 	infostream << "Shader pack \"" << m_name << "\": loaded "
 		<< m_passes.size() << " pass(es) from " << pack_dir;
 	bool logged_override = false;
@@ -2469,22 +2532,47 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 		for (const std::string &input : inputs) {
 			if (input == "scene") {
 				pass.inputs.push_back(Pass::Input::SCENE);
+				pass.input_buffers.emplace_back();
 			} else if (input == "original") {
 				pass.inputs.push_back(Pass::Input::ORIGINAL);
+				pass.input_buffers.emplace_back();
 			} else if (input == "depth") {
 				pass.inputs.push_back(Pass::Input::DEPTH);
+				pass.input_buffers.emplace_back();
+			} else if (str_starts_with(input, "buffer.") ||
+					str_starts_with(input, "history.")) {
+				// `buffer.<name>` reads the current slot of a normal buffer
+				// and the previous slot of a history buffer.
+				// `history.<name>` is an explicit alias for the latter.
+				const size_t prefix = str_starts_with(input, "buffer.") ? 7 : 8;
+				const std::string buffer_name = input.substr(prefix);
+				if (!is_safe_filename(buffer_name)) {
+					addError("pass \"" + pass_name +
+							"\" has an invalid input buffer name \"" +
+							buffer_name + "\"");
+					return false;
+				}
+				if (m_buffers.find(buffer_name) == m_buffers.end()) {
+					addWarning("pass \"" + pass_name +
+							"\" input references undeclared buffer \"" +
+							buffer_name + "\"");
+				}
+				pass.inputs.push_back(Pass::Input::BUFFER);
+				pass.input_buffers.push_back(buffer_name);
 			} else {
 				addError("pass \"" + pass_name + "\" has unknown input \"" +
-						input + "\" (expected scene, original or depth)");
+						input + "\" (expected scene, original, depth or "
+						"buffer.<name>)");
 				return false;
 			}
 		}
 	} else {
 		pass.inputs.push_back(Pass::Input::SCENE);
+		pass.input_buffers.emplace_back();
 	}
 
-	// Phase 1 only validates and stores the following fields. They are
-	// reported as unsupported until Phase 2 applies them to the pipeline.
+	// Render-control fields are parsed here and applied to the
+	// PostProcessingStep material in appendPasses().
 	if (field_exists("stage")) {
 		std::string value;
 		read_field("stage", value);
@@ -2507,8 +2595,6 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 					"deferred, composite, final or end)");
 			return false;
 		}
-		addUnsupported("pass \"" + pass_name + "\".stage is parsed but not "
-				"applied until Phase 2");
 	}
 
 	if (field_exists("clear")) {
@@ -2519,8 +2605,7 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 					trim_str(value) + "\" (expected true or false)");
 			return false;
 		}
-		addUnsupported("pass \"" + pass_name + "\".clear is parsed but not "
-				"applied until Phase 2");
+		pass.clear_configured = true;
 	}
 
 	if (field_exists("blend")) {
@@ -2538,8 +2623,6 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 					trim_str(value) + "\" (expected off, alpha or add)");
 			return false;
 		}
-		addUnsupported("pass \"" + pass_name + "\".blend is parsed but not "
-				"applied until Phase 2");
 	}
 
 	if (field_exists("depth_test")) {
@@ -2557,8 +2640,6 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 					trim_str(value) + "\" (expected off, less or lequal)");
 			return false;
 		}
-		addUnsupported("pass \"" + pass_name + "\".depth_test is parsed but "
-				"not applied until Phase 2");
 	}
 
 	if (field_exists("depth_write")) {
@@ -2570,8 +2651,6 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 					"\" (expected true or false)");
 			return false;
 		}
-		addUnsupported("pass \"" + pass_name + "\".depth_write is parsed but "
-				"not applied until Phase 2");
 	}
 
 	if (field_exists("cull")) {
@@ -2589,8 +2668,6 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 					trim_str(value) + "\" (expected off, back or front)");
 			return false;
 		}
-		addUnsupported("pass \"" + pass_name + "\".cull is parsed but not "
-				"applied until Phase 2");
 	}
 
 	if (field_exists("output")) {
@@ -2614,14 +2691,22 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 					output == "normal" || output == "light" ||
 					output == "material" || output == "depth" ||
 					output == "shadow" || output == "history";
-			if (!implicit && m_buffers.find(output) == m_buffers.end()) {
+			if (implicit && m_buffers.find(output) == m_buffers.end()) {
+				addUnsupported("pass \"" + pass_name + "\" output \"" + output +
+						"\" is an implicit G-buffer target; only declared "
+						"buffer.<name> outputs are rendered in Phase 1");
+			} else if (m_buffers.find(output) == m_buffers.end()) {
 				addWarning("pass \"" + pass_name + "\" output references "
 						"undeclared buffer \"" + output + "\"");
 			}
 			pass.output_buffers.push_back(std::move(output));
 		}
-		addUnsupported("pass \"" + pass_name + "\".output is parsed but not "
-				"applied until Phase 2");
+		if (pass.output_buffers.size() > 1) {
+			addWarning("pass \"" + pass_name + "\" configures " +
+					std::to_string(pass.output_buffers.size()) +
+					" outputs; multiple render targets are Phase 2, using \""
+					+ pass.output_buffers.front() + "\"");
+		}
 	}
 
 	if (field_exists("textures")) {
@@ -2883,6 +2968,50 @@ RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 	// The input texture is written by the built-in second_stage step.
 	buffer->setTexture(input_texture, scale, "shaderpack_input", color_format);
 
+	// Fixed slots, derived from the sorted declaration order. std::map keeps
+	// this deterministic across runs.
+	std::map<std::string, size_t> buffer_indices;
+	size_t next_buffer_index = 0;
+	for (const auto &entry : m_buffers)
+		buffer_indices[entry.first] = next_buffer_index++;
+
+	std::map<u8, bool> allocated_slots;
+	auto allocate_slot = [&](const ShaderPackBuffer &definition, size_t index,
+			bool history_slot) -> u8 {
+		const u8 slot = history_slot ? getHistoryBufferSlot(index) :
+				getBufferSlot(index);
+		if (allocated_slots[slot])
+			return slot;
+		allocated_slots[slot] = true;
+
+		video::ECOLOR_FORMAT format = buffer_format_to_irr(definition.format);
+		bool supported = driver->queryTextureFormat(format);
+		if (supported && buffer_format_is_float(definition.format))
+			supported = driver->queryFeature(video::EVDF_RENDER_TO_FLOAT_TEXTURE);
+		if (!supported) {
+			warningstream << "Shader pack \"" << m_name << "\": buffer \""
+					<< definition.name << "\" format "
+					<< video::ColorFormatName(format) << " is not supported; "
+					<< "falling back to "
+					<< video::ColorFormatName(color_format) << std::endl;
+			format = color_format;
+		}
+
+		buffer->setTexture(slot, scale * definition.scale,
+				"shaderpack_buffer_" + definition.name +
+						(history_slot ? "_history" : ""),
+				format);
+		return slot;
+	};
+
+	// A history buffer always owns both slots: inputs sample the previous one,
+	// outputs write the current one, and both must exist for SwapTexturesStep.
+	auto ensure_buffer = [&](const ShaderPackBuffer &definition, size_t index) {
+		allocate_slot(definition, index, false);
+		if (definition.history)
+			allocate_slot(definition, index, true);
+	};
+
 	// Track the size of each ping-pong slot. A slot can only have one size, so
 	// the first pass to use a slot decides it. The input slot keeps the base
 	// size because second_stage writes to it.
@@ -2896,50 +3025,162 @@ RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 
 	u8 current = input_texture;
 	RenderStep *last_step = nullptr;
+	std::map<std::string, bool> history_written;
+	bool last_pass_named_output = false;
 
 	for (size_t i = 0; i < m_passes.size(); ++i) {
 		const Pass &pass = m_passes[i];
 		const bool is_last_pass = i + 1 == m_passes.size();
 
 		std::vector<u8> texture_map;
+		std::vector<const ShaderPackBuffer *> input_buffers;
 		texture_map.reserve(pass.inputs.size());
-		for (Pass::Input input : pass.inputs) {
-			switch (input) {
+		input_buffers.reserve(pass.inputs.size());
+
+		for (size_t k = 0; k < pass.inputs.size(); ++k) {
+			switch (pass.inputs[k]) {
 			case Pass::Input::SCENE:
 				texture_map.push_back(current);
+				input_buffers.push_back(nullptr);
 				break;
 			case Pass::Input::ORIGINAL:
 				texture_map.push_back(input_texture);
+				input_buffers.push_back(nullptr);
 				break;
 			case Pass::Input::DEPTH:
 				texture_map.push_back(TEXTURE_DEPTH);
+				input_buffers.push_back(nullptr);
 				break;
+			case Pass::Input::BUFFER: {
+				const std::string &name = pass.input_buffers[k];
+				auto buffer_it = m_buffers.find(name);
+				if (buffer_it == m_buffers.end()) {
+					warningstream << "Shader pack \"" << m_name
+						<< "\": pass \"" << pass.name << "\" reads undeclared "
+						<< "buffer \"" << name << "\"; using the scene"
+						<< std::endl;
+					texture_map.push_back(current);
+					input_buffers.push_back(nullptr);
+					break;
+				}
+				const ShaderPackBuffer &definition = buffer_it->second;
+				const size_t index = buffer_indices[name];
+				ensure_buffer(definition, index);
+				// History buffers expose last frame's result to inputs; normal
+				// buffers expose the current frame's slot.
+				texture_map.push_back(definition.history ?
+						getHistoryBufferSlot(index) : getBufferSlot(index));
+				input_buffers.push_back(&definition);
+				break;
+			}
 			}
 		}
 
-		// Never write to the texture we are currently reading.
-		const u8 output = current == TEXTURE_PING_A ? TEXTURE_PING_B :
-				TEXTURE_PING_A;
-		const int slot = output == TEXTURE_PING_A ? 0 : 1;
-		const v2f output_scale = scale * pass.scale;
+		// Explicit `pass.output = buffer.<name>` uses the buffer's fixed slot
+		// and scale. Multiple outputs need MRT (Phase 2); the parser warned
+		// and only the first entry is used here.
+		const ShaderPackBuffer *named_output = nullptr;
+		size_t named_output_index = 0;
+		if (!pass.output_buffers.empty()) {
+			const std::string &name = pass.output_buffers.front();
+			auto buffer_it = m_buffers.find(name);
+			if (buffer_it != m_buffers.end()) {
+				named_output = &buffer_it->second;
+				named_output_index = buffer_indices[name];
+			} else {
+				warningstream << "Shader pack \"" << m_name << "\": pass \""
+					<< pass.name << "\" writes unsupported output \"" << name
+					<< "\"; falling back to the ping-pong chain" << std::endl;
+			}
+		}
+
+		// Pass-level clear wins over the buffer default. Without either, the
+		// pre-v2 behaviour (clear) is kept.
+		const bool clear = pass.clear_configured ? pass.clear :
+				(named_output ? named_output->clear : true);
 
 		PostProcessingStep *step =
 				pipeline->addStep<PostProcessingStep>(pass.shader_id, texture_map);
-		// Scene inputs may be scaled (SSAA, undersampling, pass.scale), so use
-		// bilinear filtering; at 1:1 it is identical to nearest. Depth must stay
-		// unfiltered because shaders compare it against exact values.
+
+		// Scene inputs may be scaled (SSAA, undersampling, pass.scale) and are
+		// bilinear by default; depth stays unfiltered because shaders compare
+		// it against exact values. Named buffers use their configured filter
+		// and wrap modes.
 		for (size_t k = 0; k < pass.inputs.size(); ++k) {
-			if (pass.inputs[k] != Pass::Input::DEPTH)
+			if (pass.inputs[k] == Pass::Input::DEPTH) {
+				step->setBilinearFilter(k, false);
+				step->setTextureWrap(k, false);
+			} else if (input_buffers[k]) {
+				step->setBilinearFilter(k,
+						input_buffers[k]->filter == ShaderPackFilter::LINEAR);
+				step->setTextureWrap(k,
+						input_buffers[k]->wrap == ShaderPackWrap::REPEAT);
+			} else {
 				step->setBilinearFilter(k, true);
+				step->setTextureWrap(k, false);
+			}
 		}
 		step->setRenderSource(buffer);
 
-		if (is_last_pass && final_target) {
+		// Pass render state.
+		switch (pass.depth_test) {
+		case Pass::DepthTest::OFF:
+			step->setZBuffer(video::ECFN_DISABLED);
+			break;
+		case Pass::DepthTest::LESS:
+			step->setZBuffer(video::ECFN_LESS);
+			break;
+		case Pass::DepthTest::LEQUAL:
+			step->setZBuffer(video::ECFN_LESSEQUAL);
+			break;
+		}
+		step->setZWriteEnable(pass.depth_write ? video::EZW_ON : video::EZW_OFF);
+		step->setCull(pass.cull == Pass::Cull::BACK,
+				pass.cull == Pass::Cull::FRONT);
+		// EMT_TRANSPARENT_ADD_COLOR is not available in this Irrlicht fork;
+		// SMaterial::BlendOperation/BlendFactor is explicitly supported for
+		// shader materials, so both alpha and additive blending work without
+		// recompiling the pass shader.
+		step->setBlendMode(pass.blend != Pass::Blend::OFF,
+				pass.blend == Pass::Blend::ADD);
+
+		if (named_output) {
+			if (is_last_pass)
+				last_pass_named_output = true;
+			if (is_last_pass && final_target) {
+				warningstream << "Shader pack \"" << m_name << "\": last pass "
+					<< "\"" << pass.name << "\" writes to buffer."
+					<< named_output->name << "; the final target will not be "
+					<< "updated" << std::endl;
+			}
+			if (pass.scale != 1.0f && pass.scale != named_output->scale) {
+				warningstream << "Shader pack \"" << m_name << "\": pass \""
+					<< pass.name << "\" scale is ignored because output buffer "
+					<< "\"" << named_output->name << "\" defines scale "
+					<< named_output->scale << std::endl;
+			}
+			ensure_buffer(*named_output, named_output_index);
+			const u8 output = getBufferSlot(named_output_index);
+			TextureBufferOutput *out = pipeline->createOwned<
+					TextureBufferOutput>(buffer, output);
+			out->setClear(clear);
+			step->setRenderTarget(out);
+			current = output;
+			if (named_output->history)
+				history_written[named_output->name] = true;
+		} else if (is_last_pass && final_target) {
 			// The final pass writes straight to the caller's target (usually
 			// the screen), so allocating a ping-pong texture for it would only
 			// waste memory and bandwidth.
 			step->setRenderTarget(final_target);
+			current = input_texture;
 		} else {
+			// Never write to the texture we are currently reading.
+			const u8 output = current == TEXTURE_PING_A ? TEXTURE_PING_B :
+					TEXTURE_PING_A;
+			const int slot = output == TEXTURE_PING_A ? 0 : 1;
+			const v2f output_scale = scale * pass.scale;
+
 			if (!slot_defined[slot]) {
 				buffer->setTexture(output, output_scale,
 						"shaderpack_pass_" + std::to_string(i), color_format);
@@ -2951,13 +3192,32 @@ RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 					"pass sharing its output texture; using the existing size"
 					<< std::endl;
 			}
-			step->setRenderTarget(
-					pipeline->createOwned<TextureBufferOutput>(buffer, output));
+			TextureBufferOutput *out = pipeline->createOwned<
+					TextureBufferOutput>(buffer, output);
+			out->setClear(clear);
+			step->setRenderTarget(out);
+			current = output;
 		}
 
-		current = output;
 		last_step = step;
 	}
+
+	// Frame-end history swap. Both slots were allocated by ensure_buffer(), so
+	// the swap is safe after a resize (TextureBuffer recreates both with the
+	// same size). Reading a history buffer before its first write is undefined;
+	// packs should fade in rather than rely on initial contents.
+	for (const auto &entry : history_written) {
+		const size_t index = buffer_indices[entry.first];
+		last_step = pipeline->addStep<SwapTexturesStep>(buffer,
+				getBufferSlot(index), getHistoryBufferSlot(index));
+	}
+
+	// addPostProcessing()/addShaderPackOnly() assign the pipeline output to the
+	// step returned here. When the last pass writes to a named buffer, return a
+	// no-op after it instead so that assignment cannot overwrite the named
+	// target. A trailing history swap already serves as that guard.
+	if (last_pass_named_output && history_written.empty())
+		last_step = pipeline->addStep<NoOpStep>();
 
 	return last_step;
 }

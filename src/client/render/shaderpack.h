@@ -29,6 +29,49 @@ constexpr u8 TEXTURE_PING_B = 31;
 // pipeline.
 constexpr u8 TEXTURE_DEPTH = 1;
 
+// Named buffer slots (Wave 2).
+//
+// Every `buffer.<name>` declaration gets a fixed slot derived from the sorted
+// declaration order. History buffers get a second slot: the "current" slot is
+// written by passes, the "previous" slot is read by inputs and then swapped at
+// the end of the frame.
+//
+// Layout:
+//   40 ..  71  current slot of the 32 named buffers
+//   72 .. 103  previous (history) slot of the same 32 named buffers
+//
+// This range deliberately starts after the built-in post-processing slots
+// (0..23) and after the scene/ping-pong slots (29..31). The static_asserts
+// below keep future changes from silently overlapping them.
+constexpr u8 TEXTURE_BUFFER_BASE = 40;
+constexpr u8 MAX_NAMED_BUFFERS = 32;
+constexpr u8 TEXTURE_HISTORY_BASE = TEXTURE_BUFFER_BASE + MAX_NAMED_BUFFERS;
+
+static_assert(TEXTURE_BUFFER_BASE > 23,
+		"named buffer slots must not overlap the built-in post-processing slots");
+static_assert(TEXTURE_BUFFER_BASE != TEXTURE_DEPTH &&
+		TEXTURE_BUFFER_BASE != TEXTURE_SCENE &&
+		TEXTURE_BUFFER_BASE != TEXTURE_PING_A &&
+		TEXTURE_BUFFER_BASE != TEXTURE_PING_B,
+		"named buffer slots must not overlap the scene/ping-pong/depth slots");
+static_assert(TEXTURE_HISTORY_BASE > TEXTURE_BUFFER_BASE &&
+		TEXTURE_HISTORY_BASE + MAX_NAMED_BUFFERS - 1 <= 255,
+		"history buffer slots must fit in a texture index and follow the "
+		"current slots");
+
+// Slot of the current (write) texture of the buffer at the given index.
+constexpr u8 getBufferSlot(size_t index)
+{
+	return (u8)(TEXTURE_BUFFER_BASE + index);
+}
+
+// Slot of the previous-frame (history read) texture of the buffer at the given
+// index. Only valid for buffers with `history = true`.
+constexpr u8 getHistoryBufferSlot(size_t index)
+{
+	return (u8)(TEXTURE_HISTORY_BASE + index);
+}
+
 // Internal representation of a manifest uniform. Shared between the
 // post-processing pass setters and the material uniform factory.
 struct ShaderPackUniform
@@ -57,8 +100,9 @@ enum class ShaderPackFilter { NEAREST, LINEAR };
 /// `texture.<name>.wrap`.
 enum class ShaderPackWrap { CLAMP, REPEAT };
 
-/// Color formats accepted by `buffer.<name>.format`. Only stored and validated
-/// in Phase 1; named render targets are created in Phase 2.
+/// Color formats accepted by `buffer.<name>.format`. Mapped to an Irrlicht
+/// ECOLOR_FORMAT and validated against the driver when the pack is appended to
+/// the pipeline.
 enum class ShaderPackBufferFormat {
 	RGBA8,
 	RGBA16F,
@@ -71,8 +115,7 @@ enum class ShaderPackBufferFormat {
 	R32F,
 };
 
-/// A `buffer.<name>.*` declaration. Parsed and validated in Phase 1, used by
-/// the renderer in Phase 2.
+/// A `buffer.<name>.*` declaration.
 struct ShaderPackBuffer
 {
 	std::string name;
@@ -80,12 +123,17 @@ struct ShaderPackBuffer
 	ShaderPackBufferFormat format = ShaderPackBufferFormat::RGBA8;
 	ShaderPackFilter filter = ShaderPackFilter::LINEAR;
 	ShaderPackWrap wrap = ShaderPackWrap::CLAMP;
-	bool clear = false;
+	/// Default clear state for passes writing to this buffer. A pass-level
+	/// `pass.<name>.clear` overrides it.
+	bool clear = true;
+	/// Allocate a second texture slot for last-frame feedback. Inputs named
+	/// `buffer.<name>` read the previous slot; outputs write the current slot,
+	/// which is swapped to "previous" at the end of the frame.
 	bool history = false;
 };
 
-/// A `texture.<name>.*` declaration. Parsed and validated in Phase 1, bound to
-/// shaders in Wave 2.
+/// A `texture.<name>.*` declaration. Parsed and validated now; loading and
+/// pass binding are implemented in P1-E.
 struct ShaderPackTexture
 {
 	std::string name;
@@ -265,9 +313,18 @@ public:
 	 * The built-in final image is written to @p input_texture and passed to
 	 * every pass that requests the `original` input. Passes that request
 	 * `scene` receive the previous pass' output (or @p input_texture for the
-	 * first pass). Outputs are ping-ponged between TEXTURE_PING_A and
-	 * TEXTURE_PING_B. The last pass still needs a render target (usually the
-	 * screen) set by the caller.
+	 * first pass). Without an explicit `pass.output` outputs are ping-ponged
+	 * between TEXTURE_PING_A and TEXTURE_PING_B.
+	 *
+	 * Named buffers use fixed slots (TEXTURE_BUFFER_BASE + index). Inputs
+	 * named `buffer.<name>` read the current slot of a normal buffer and the
+	 * previous slot of a `history = true` buffer. Outputs named
+	 * `buffer.<name>` always write the current slot; history buffers are
+	 * swapped at the end of the frame. Only a single named output is
+	 * supported in Phase 1; additional outputs require the Phase 2 MRT work.
+	 *
+	 * The last pass still needs a render target (usually the screen) set by
+	 * the caller, unless it has an explicit named output.
 	 *
 	 * @param pipeline pipeline that takes ownership of the created steps
 	 * @param buffer texture buffer shared with the built-in post-processing
@@ -285,19 +342,24 @@ public:
 private:
 	struct Pass
 	{
-		enum class Input { SCENE, ORIGINAL, DEPTH };
+		// SCENE is the previous pass output (or the built-in final image for
+		// the first pass); ORIGINAL is always the built-in final image;
+		// BUFFER refers to the name stored in input_buffers at the same index.
+		enum class Input { SCENE, ORIGINAL, DEPTH, BUFFER };
 
-		// Phase 1 parses and stores these fields; Phase 2 applies them to the
-		// render pipeline. The defaults match the pre-v2 behaviour.
+		// Stage order is applied inside the pack chain. All stages still run
+		// after the built-in second_stage; pre-3D prepare/begin semantics need
+		// the Phase 2 stage graph.
 		enum class Stage { PREPARE, BEGIN, DEFERRED, COMPOSITE, FINAL, END };
 		enum class Blend { OFF, ALPHA, ADD };
 		enum class DepthTest { OFF, LESS, LEQUAL };
 		enum class Cull { OFF, BACK, FRONT };
 
 		std::string name;
-		// SCENE is the previous pass output (or the built-in final image for
-		// the first pass); ORIGINAL is always the built-in final image.
 		std::vector<Input> inputs;
+		// Parallel to `inputs`: empty for SCENE/ORIGINAL/DEPTH, the buffer name
+		// for BUFFER entries.
+		std::vector<std::string> input_buffers;
 		float scale = 1.0f;
 		std::string vertex_source;
 		std::string fragment_source;
@@ -305,6 +367,9 @@ private:
 
 		Stage stage = Stage::COMPOSITE;
 		bool clear = true;
+		// True if `pass.<name>.clear` was explicitly configured. Otherwise the
+		// output buffer's `buffer.<name>.clear` (or the old default true) wins.
+		bool clear_configured = false;
 		Blend blend = Blend::OFF;
 		DepthTest depth_test = DepthTest::LEQUAL;
 		bool depth_write = true;
@@ -387,7 +452,8 @@ private:
 	int m_format_version = 1;
 	bool m_v1_keys_warned = false;
 	std::vector<Pass> m_passes;
-	// Parsed v2 declarations. Buffers/textures are stored for Phase 2/Wave 2.
+	// Parsed v2 declarations. Buffers are allocated by appendPasses(); pack
+	// textures are loaded and bound in P1-E.
 	std::map<std::string, ShaderPackBuffer> m_buffers;
 	std::map<std::string, ShaderPackTexture> m_textures;
 	// Pack-level `uniform.<name>` constants exposed as `u_<name>` to passes.

@@ -83,6 +83,47 @@ void PostProcessingStep::setBilinearFilter(u8 index, bool value)
 	material.TextureLayers[index].MagFilter = value ? video::ETMAGF_LINEAR : video::ETMAGF_NEAREST;
 }
 
+void PostProcessingStep::setTextureWrap(u8 index, bool repeat)
+{
+	assert(index < video::MATERIAL_MAX_TEXTURES);
+	const auto wrap = repeat ? video::ETC_REPEAT : video::ETC_CLAMP_TO_EDGE;
+	material.TextureLayers[index].TextureWrapU = wrap;
+	material.TextureLayers[index].TextureWrapV = wrap;
+}
+
+void PostProcessingStep::setZBuffer(video::E_COMPARISON_FUNC value)
+{
+	material.ZBuffer = value;
+}
+
+void PostProcessingStep::setZWriteEnable(video::E_ZWRITE value)
+{
+	material.ZWriteEnable = value;
+}
+
+void PostProcessingStep::setCull(bool backface, bool frontface)
+{
+	material.BackfaceCulling = backface;
+	material.FrontfaceCulling = frontface;
+}
+
+void PostProcessingStep::setBlendMode(bool enabled, bool additive)
+{
+	if (!enabled) {
+		material.BlendOperation = video::EBO_NONE;
+		material.BlendFactor = 0.0f;
+		return;
+	}
+
+	material.BlendOperation = video::EBO_ADD;
+	// BlendFactor is honored by the driver for shader materials whose base
+	// material is not EMT_ONETEXTURE_BLEND (see setBasicRenderStates()).
+	material.BlendFactor = additive ?
+			video::pack_textureBlendFunc(video::EBF_ONE, video::EBF_ONE) :
+			video::pack_textureBlendFunc(video::EBF_SRC_ALPHA,
+					video::EBF_ONE_MINUS_SRC_ALPHA);
+}
+
 RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep, v2f scale, Client *client)
 {
 	auto buffer = pipeline->createOwned<TextureBuffer>();
@@ -202,6 +243,12 @@ RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep
 			shaderpack::TEXTURE_SCENE != shaderpack::TEXTURE_PING_B &&
 			shaderpack::TEXTURE_PING_A != shaderpack::TEXTURE_PING_B,
 			"shader pack texture slots must be distinct");
+	static_assert(TEXTURE_SCALE_UP + MIPMAP_LEVELS - 1 <
+			shaderpack::TEXTURE_BUFFER_BASE,
+			"built-in post-processing slots collide with named buffer slots");
+	static_assert(shaderpack::TEXTURE_BUFFER_BASE + shaderpack::MAX_NAMED_BUFFERS - 1
+			< shaderpack::TEXTURE_HISTORY_BASE,
+			"named buffer current slots overlap the history slots");
 
 	// color_format can be a normalized integer format, but bloom requires
 	// values outside of [0,1] so this needs to be a different one.

@@ -175,6 +175,19 @@ public:
 	TextureBufferOutput(TextureBuffer *buffer, const std::vector<u8> &texture_map, u8 depth_stencil);
 	virtual ~TextureBufferOutput() override;
 	void activate(PipelineContext &context) override;
+	virtual void reset(PipelineContext &context) override;
+
+	/**
+	 * Configure whether this output clears its texture when it is activated.
+	 * Unlike m_clear this survives RenderTarget::reset(), so a pass can opt out
+	 * of clearing for the whole lifetime of the pipeline (accumulation,
+	 * history feedback, ...).
+	 */
+	void setClear(bool clear)
+	{
+		m_clear_enabled = clear;
+		m_clear = clear;
+	}
 
 	video::IRenderTarget *getIrrRenderTarget(PipelineContext &context);
 
@@ -186,6 +199,7 @@ private:
 	u8 depth_stencil { NO_DEPTH_TEXTURE };
 	video::IRenderTarget* render_target { nullptr };
 	video::IVideoDriver* driver { nullptr };
+	bool m_clear_enabled { true };
 };
 
 /**

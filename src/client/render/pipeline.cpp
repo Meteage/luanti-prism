@@ -191,6 +191,14 @@ TextureBufferOutput::~TextureBufferOutput()
 		driver->removeRenderTarget(render_target);
 }
 
+void TextureBufferOutput::reset(PipelineContext &context)
+{
+	// RenderTarget::reset() re-enables clearing for the next frame. Restore the
+	// clear state configured by the pass instead.
+	RenderTarget::reset(context);
+	m_clear = m_clear_enabled;
+}
+
 void TextureBufferOutput::activate(PipelineContext &context)
 {
 	if (!driver)
