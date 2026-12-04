@@ -5,6 +5,12 @@
 -- before loading and running any mods.
 --
 
+-- Disable LuaJIT on request, e.g. to work around architecture-specific
+-- compiler crashes with large games. Missing setting keeps the default (on).
+if jit and core.settings and core.settings:get("lua_jit") == "false" then
+	jit.off()
+end
+
 -- Initialize some very basic things
 function core.error_handler(err, level)
 	return debug.traceback(tostring(err), level)

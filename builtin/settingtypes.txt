@@ -2074,7 +2074,7 @@ profiler_print_interval (Engine profiling data print interval) int 0 0
 
 #    Enable the LuaJIT JIT compiler. Disabling it is slower but can work around
 #    architecture-specific LuaJIT crashes with large games/mods.
-lua_jit (LuaJIT compiler) bool true
+lua_jit (LuaJIT compiler) [client] bool true
 
 [**Graphics] [client]
 

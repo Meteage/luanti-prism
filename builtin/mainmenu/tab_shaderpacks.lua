@@ -475,21 +475,30 @@ local function main_button_handler(this, fields, name, tabdata)
 			if p.kind == "bool" then
 				value = fields[field_name] == "true" and "true" or "false"
 			elseif p.kind == "float" or p.kind == "int" then
-				local raw = tonumber(fields[field_name]) or 0
-				local n = p.min + (p.max - p.min) * raw / 1000
-				if p.kind == "int" then
-					n = math.floor(n + 0.5)
-					value = ("%d"):format(n)
-				else
-					value = ("%.3f"):format(n)
+				-- Only changed scrollbars may be present in fields. Keep the
+				-- existing value when this one was not submitted.
+				local raw = tonumber(fields[field_name])
+				if raw then
+					local n = p.min + (p.max - p.min) * raw / 1000
+					if p.kind == "int" then
+						n = math.floor(n + 0.5)
+						value = ("%d"):format(n)
+					else
+						value = ("%.3f"):format(n)
+					end
 				end
 			else
-				value = trim(fields[field_name] or "")
+				local submitted = fields[field_name]
+				if submitted ~= nil then
+					value = trim(submitted)
+				end
 			end
-			if value and value ~= "" then
-				core.settings:set(p.setting_key, value)
-			else
-				core.settings:remove(p.setting_key)
+			if value ~= nil then
+				if value ~= "" then
+					core.settings:set(p.setting_key, value)
+				else
+					core.settings:remove(p.setting_key)
+				end
 			end
 		end
 		core.settings:write()
