@@ -212,8 +212,21 @@ bool Settings::parseConfigLines(std::istream &is, std::string_view location)
 
 	auto &log_to = infostream;
 
+	// Strip a UTF-8 BOM from the first line. A BOM is only valid at the very
+	// start of a file; without this a key such as `passes` would become
+	// `\xEF\xBB\xBFpasses` and silently fail to match.
+	bool first_line = true;
+
 	while (is.good()) {
 		std::getline(is, line);
+		if (first_line) {
+			first_line = false;
+			if (line.size() >= 3 &&
+					static_cast<unsigned char>(line[0]) == 0xEF &&
+					static_cast<unsigned char>(line[1]) == 0xBB &&
+					static_cast<unsigned char>(line[2]) == 0xBF)
+				line.erase(0, 3);
+		}
 		SettingsParseEvent event = parseConfigObject(line, name, value);
 
 		switch (event) {

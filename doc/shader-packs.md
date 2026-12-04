@@ -15,6 +15,13 @@ Post-processing passes can run in two modes:
 - with `enable_post_processing = false`, only the pack passes run. This is
   cheaper and lets you use a pack without the built-in effects.
 
+**Pack-only mode and antialiasing:** with `enable_post_processing = false`,
+the pack-only path renders the 3D scene into an offscreen color and depth
+target before running the pack passes. MSAA, SSAA and FXAA are handled by the
+built-in post-processing chain and are therefore not applied in this mode; the
+engine logs a warning. Enable post-processing if you need those antialiasing
+modes together with a pack.
+
 Material effects are independent of these modes and work with
 `enable_post_processing` both on and off. A pack may have passes, one or both
 full material replacements, one or both material hooks, material uniforms, or
@@ -127,6 +134,13 @@ shaderpacks/terrainfull/
 └── nodes.frag
 ```
 
+## File encoding
+
+`pack.conf` and all GLSL files should be saved as UTF-8 without a byte order
+mark (BOM). The loader strips a leading UTF-8 BOM, so a BOM no longer breaks
+the first key or shader compilation, but avoiding it keeps the files portable
+to other tools. LF line endings are recommended.
+
 ## pack.conf
 
 The file uses flat `key = value` lines. Comments start with `#`.
@@ -166,9 +180,10 @@ vignette.uniform.strength = 0.7
   is active. See [Material hooks](#material-hooks) below.
 - `nodes.uniform.<name>`, `objects.uniform.<name>`: optional material
   constants. The value is exposed to the nodes or object shader as
-  `u_<name>`. Supported types are detected from the value text: float (`0.7`),
-  int (`4`), bool (`true`), vec3 (`1.0, 0.8, 0.6`) and vec4 (`1, 0.8, 0.6, 1`).
-  Parentheses around vectors are allowed. See
+  `u_<name>`. Supported types are float (`0.7`), int (`4`), bool (`true`),
+  vec2 (`0.5, 0.5`), vec3 (`1.0, 0.8, 0.6`) and vec4 (`1, 0.8, 0.6, 1`).
+  Parentheses around vectors are allowed. If the GLSL source declares the
+  uniform, its declared type takes precedence over the literal text. See
   [Material uniforms](#material-uniforms) below.
 - `<pass>.vertex`, `<pass>.fragment`: shader file names inside the pack
   directory. Both are required.
@@ -182,9 +197,11 @@ vignette.uniform.strength = 0.7
 Use `original` when a later pass needs the unmodified image, for example to mix
 a blurred copy back over the sharp scene.
 - `<pass>.uniform.<name>`: a constant uniform. The value is exposed to GLSL as
-  `u_<name>`. Supported types are detected from the value text: float (`0.7`),
-  int (`4`), bool (`true`), vec3 (`1.0, 0.8, 0.6`) and vec4 (`1, 0.8, 0.6, 1`).
-  Parentheses around vectors are allowed.
+  `u_<name>`. Supported types are float (`0.7`), int (`4`), bool (`true`),
+  vec2 (`0.5, 0.5`), vec3 (`1.0, 0.8, 0.6`) and vec4 (`1, 0.8, 0.6, 1`).
+  Parentheses around vectors are allowed. If the pass fragment shader declares
+  the uniform, its declared type takes precedence over the literal text (so
+  `= 1` works for a `uniform float`).
 
 Passes ping-pong between two internal textures. If passes sharing the same
 output texture request different scales, the first one wins and a warning is
@@ -231,23 +248,27 @@ objects.fragment = objects.frag
   still be used.
 
 At pack load, the built-in vertex and fragment sources are saved, the pack
-sources are inserted, and a representative variant is compiled (a water node
-variant for nodes, a basic object variant for objects). If reading or
-compiling fails, that shader's built-in sources are restored, a warning is
-logged and the override is inactive. The built-in shader keeps rendering, so a
-broken full shader never crashes the game or black-screens the scene.
+sources are inserted, and one representative variant is compiled (a water node
+variant for nodes, a basic object variant for objects). If reading or compiling
+that variant fails, that shader's built-in sources are restored, a warning is
+logged and the override is inactive. This load-time check only proves that the
+representative variant compiles; it does not prove that the shader works for
+every material or feature combination.
 
 After all overrides, hooks and material uniforms are applied, the shader cache
-is rebuilt exactly once. If that rebuild fails, all overrides and hooks are
-restored, material uniforms are cleared and the built-in shaders are rebuilt
-again. Post-processing passes from the same pack still work. If a later pass
-fails to compile, the same rollback happens and the pack is rejected.
+is rebuilt once. If that rebuild fails, all overrides and hooks are restored,
+material uniforms are cleared and the built-in shaders are rebuilt again.
+Post-processing passes from the same pack still work. If a later pass fails to
+compile, the same rollback happens and the pack is rejected.
 
-Validation only compiles one representative variant per shader. Cached
-variants are covered by the rebuild, but a feature that first appears at
-runtime may only be compiled later. The full shader must therefore handle all
-variants itself; starting from a copy of the built-in sources avoids this
-problem.
+Variants that are first compiled at runtime, after the content rebuild (for
+example a material, shadow or waving combination that did not occur during
+loading), are compiled on demand. If such a variant fails, a compile error can
+still be reported at that point. The rollback described above recovers failures
+during the content rebuild, but the engine cannot guarantee a fallback for a
+variant that is first compiled even later, while the world is running. A full
+replacement must therefore handle all variants itself; starting from a copy of
+the built-in sources and keeping it in sync is the safest approach.
 
 The `terrainfull` example copies the built-in nodes shader and adds a warm
 tint before fog:
@@ -395,6 +416,10 @@ effects are disabled: post-processing passes from the same pack still work. A
 pack with no usable passes, full material replacement, material hook or
 material uniform is rejected.
 
+As with full replacements, this validates one representative variant per hook.
+A variant that is first compiled at runtime may still fail, so a hook must
+handle every material and feature combination it can encounter.
+
 ## Material uniforms
 
 Material uniforms pass constants from `pack.conf` into the nodes and/or object
@@ -416,9 +441,13 @@ uniform float u_strength;
   and water). `objects.uniform.<name>` applies to the object shader (entities,
   players and wielded items).
 - `<name>` must be non-empty. The GLSL uniform name is `u_<name>`.
-- Supported types are float (`0.7`), int (`4`), bool (`true`), vec3
-  (`1.0, 0.8, 0.6`) and vec4 (`1, 0.8, 0.6, 1`). Parentheses around vectors are
-  allowed, exactly as for pass uniforms.
+- Supported types are float (`0.7`), int (`4`), bool (`true`), vec2
+  (`0.5, 0.5`), vec3 (`1.0, 0.8, 0.6`) and vec4 (`1, 0.8, 0.6, 1`).
+  Parentheses around vectors are allowed, exactly as for pass uniforms.
+- If the nodes/object GLSL source declares the uniform, its declared type takes
+  precedence over the literal text. This means `nodes.uniform.strength = 1`
+  works for a `uniform float u_strength;` declaration instead of silently
+  using the integer setter.
 - A material uniform may be used with a full replacement or a material hook,
   without either, or together with passes. A pack may consist only of material
   uniforms.
@@ -505,10 +534,13 @@ void main(void)
   `nodes.fragment` and `objects.vertex` / `objects.fragment` instead.
 - A pack without `passes` needs a working full material replacement, a
   material hook, or at least one material uniform; otherwise it is rejected.
-- A failed full material replacement or material hook falls back to the
-  built-in nodes or object shader with a warning. A broken shader does not
-  crash the game, black-screen the scene, or disable post-processing passes
-  from the same pack.
+- If a full material replacement or material hook fails at load time or during
+  the content rebuild, that shader falls back to the built-in nodes or object
+  shader with a warning, and post-processing passes from the same pack keep
+  working. A variant that is first compiled later, at runtime, may still
+  produce a compile error; the engine cannot guarantee a fallback for every
+  runtime variant. Starting from a copy of the built-in shader avoids most of
+  these failures.
 - A full replacement for a shader skips its fragment hook with a warning. Do
   not configure both unless the fallback to the hook after a failed
   replacement is intended.

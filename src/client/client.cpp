@@ -18,6 +18,7 @@
 #include "client/sound.h"
 #include "client/texturesource.h"
 #include "camera.h"
+#include "exceptions.h"
 #include "filesys.h"
 #include "game.h"
 #include "porting.h"
@@ -1921,7 +1922,20 @@ void Client::afterContentReceived()
 	// part of the single rebuild and no material ID caches can go stale.
 	shaderpack::preload(this);
 
-	m_shsrc->rebuildShaders();
+	try {
+		m_shsrc->rebuildShaders();
+	} catch (const ShaderException &e) {
+		// A pack may have passed the load-time variant checks but still fail
+		// here (for example in a runtime-only variant). Never abort world
+		// entry because of a pack: disable its material effects and retry the
+		// built-in shaders. If no pack was preloaded, keep the original error.
+		warningstream << "Shader rebuild failed: " << e.what()
+			<< "; disabling the shader pack material effects and retrying"
+			<< std::endl;
+		if (!shaderpack::disablePreloaded(this))
+			throw;
+		m_shsrc->rebuildShaders();
+	}
 
 	infostream<<"- Updating node aliases"<<std::endl;
 	m_rendering_engine->draw_load_screen(wstrgettext("Initializing nodes..."),

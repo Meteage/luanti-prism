@@ -5,6 +5,7 @@
 #include "test.h"
 
 #include <cmath>
+#include <sstream>
 #include "settings.h"
 #include "defaultsettings.h"
 #include "noise.h"
@@ -19,6 +20,7 @@ public:
 	void testAllSettings();
 	void testDefaults();
 	void testFlagDesc();
+	void testUtf8Bom();
 
 	static const char *config_text_before;
 	static const char *config_text_after;
@@ -31,6 +33,17 @@ void TestSettings::runTests(IGameDef *gamedef)
 	TEST(testAllSettings);
 	TEST(testDefaults);
 	TEST(testFlagDesc);
+	TEST(testUtf8Bom);
+}
+
+void TestSettings::testUtf8Bom()
+{
+	// A UTF-8 BOM at the start of a config file must not become part of the
+	// first key. This matters for hand-edited shader pack.conf files.
+	std::istringstream is("\xEF\xBB\xBF" "foo = bar\n");
+	Settings settings;
+	UASSERT(settings.parseConfigLines(is, "utf8_bom_test"));
+	UASSERTEQ(std::string, settings.get("foo"), "bar");
 }
 
 ////////////////////////////////////////////////////////////////////////////////

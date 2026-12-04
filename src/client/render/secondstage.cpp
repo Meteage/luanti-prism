@@ -111,6 +111,10 @@ RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep
 	static const u8 TEXTURE_SCALE_DOWN = 10;
 	static const u8 TEXTURE_SCALE_UP = 20;
 
+	// The built-in chain uses slots 0 .. TEXTURE_SCALE_UP + MIPMAP_LEVELS - 1.
+	// Shader pack slots (shaderpack.h) must remain above that range; checked
+	// by the static_assert below MIPMAP_LEVELS.
+
 	// because bloom_format is floating point
 	const bool bloom_available = driver->queryFeature(video::EVDF_RENDER_TO_FLOAT_TEXTURE);
 	const bool enable_bloom = g_settings->getBool("enable_bloom") && bloom_available;
@@ -185,6 +189,19 @@ RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep
 	// Number of mipmap levels of the bloom downsampling texture
 	// (this affects the bloom strength, so don't blindly change it)
 	const u8 MIPMAP_LEVELS = 4;
+
+	// The shader pack slots are chosen outside the built-in range. Keep this in
+	// sync with the constants in shaderpack.h.
+	static_assert(TEXTURE_SCALE_UP + MIPMAP_LEVELS - 1 <
+			shaderpack::TEXTURE_SCENE,
+			"built-in post-processing texture slots collide with shader pack "
+			"slots");
+	static_assert(shaderpack::TEXTURE_DEPTH == TEXTURE_DEPTH,
+			"shader pack depth slot must match the built-in depth slot");
+	static_assert(shaderpack::TEXTURE_SCENE != shaderpack::TEXTURE_PING_A &&
+			shaderpack::TEXTURE_SCENE != shaderpack::TEXTURE_PING_B &&
+			shaderpack::TEXTURE_PING_A != shaderpack::TEXTURE_PING_B,
+			"shader pack texture slots must be distinct");
 
 	// color_format can be a normalized integer format, but bloom requires
 	// values outside of [0,1] so this needs to be a different one.
@@ -318,8 +335,11 @@ RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep
 		// untouched so the built-in image still goes to the screen.
 		effect->setRenderTarget(pipeline->createOwned<TextureBufferOutput>(
 				buffer, shaderpack::TEXTURE_SCENE));
+		// The last pack pass can render straight into the pipeline output
+		// (usually the screen) instead of an unused ping-pong texture.
 		RenderStep *pack_last = shader_pack->appendPasses(pipeline, buffer,
-				shaderpack::TEXTURE_SCENE, scale, client);
+				shaderpack::TEXTURE_SCENE, scale, client,
+				pipeline->getOutput());
 		if (pack_last)
 			last_step = pack_last;
 	}
@@ -337,6 +357,31 @@ RenderStep *addShaderPackOnly(RenderPipeline *pipeline, RenderStep *previousStep
 	if (!shader_pack || !shader_pack->hasPasses())
 		return previousStep;
 
+	// AA settings are handled by addPostProcessing() only. In pack-only mode the
+	// 3D scene is rendered into a plain offscreen texture, so MSAA/SSAA and
+	// FXAA are silently skipped; tell the user instead.
+	const std::string antialiasing = g_settings->get("antialiasing");
+	const bool fxaa = g_settings->getBool("fxaa");
+	if (antialiasing == "fsaa" || antialiasing == "ssaa" || fxaa) {
+		warningstream << "Shader pack \"" << shader_pack->getName()
+			<< "\": shader-pack-only rendering does not apply ";
+		bool need_comma = false;
+		if (antialiasing == "fsaa") {
+			warningstream << "FSAA";
+			need_comma = true;
+		} else if (antialiasing == "ssaa") {
+			warningstream << "SSAA";
+			need_comma = true;
+		}
+		if (fxaa) {
+			if (need_comma)
+				warningstream << " or ";
+			warningstream << "FXAA";
+		}
+		warningstream << " because enable_post_processing is disabled"
+			<< std::endl;
+	}
+
 	video::IVideoDriver *driver = client->getSceneManager()->getVideoDriver();
 	if (!driver)
 		return previousStep;
@@ -353,7 +398,7 @@ RenderStep *addShaderPackOnly(RenderPipeline *pipeline, RenderStep *previousStep
 			shaderpack::TEXTURE_DEPTH));
 
 	RenderStep *last_step = shader_pack->appendPasses(pipeline, buffer,
-			shaderpack::TEXTURE_SCENE, scale, client);
+			shaderpack::TEXTURE_SCENE, scale, client, pipeline->getOutput());
 	return last_step ? last_step : previousStep;
 }
 

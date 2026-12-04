@@ -7,6 +7,7 @@
 #include "client/shader.h"
 
 #include <array>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -33,13 +34,20 @@ constexpr u8 TEXTURE_DEPTH = 1;
 struct ShaderPackUniform
 {
 	std::string name;
-	enum class Type { FLOAT, INT, BOOL, VEC3, VEC4 } type;
+	enum class Type { FLOAT, INT, BOOL, VEC2, VEC3, VEC4 } type;
 	float values[4] {};
 	s32 integer = 0;
 	// Cached uniform location, valid while the material renderer services are
 	// unchanged.
 	s32 id = -1;
+	// Set after the first failed setPixelShaderConstant() call so a broken
+	// uniform only produces one warning instead of one per frame.
+	bool warned = false;
 };
+
+/// Uniform types declared by the GLSL sources of a pack, keyed by uniform name.
+/// Used to coerce configured values to the type the shader actually expects.
+using DeclaredUniformTypes = std::map<std::string, ShaderPackUniform::Type>;
 
 /**
  * Process-global material uniforms configured by the active shader pack.
@@ -106,6 +114,30 @@ public:
 	/// nodes and/or object shader.
 	bool hasPasses() const { return !m_passes.empty(); }
 
+	/// Whether material effects are still active. Cleared by
+	/// disableMaterialEffects().
+	bool isActive() const { return m_active; }
+
+	const std::string &getName() const { return m_name; }
+
+	/**
+	 * Undo all material effects of this pack.
+	 *
+	 * Restores the built-in hook/override sources, clears the global material
+	 * uniforms and drops the pass list. The caller is responsible for
+	 * rebuilding the shader source afterwards; this is used by the
+	 * content-rebuild error path in Client::afterContentReceived().
+	 */
+	void disableMaterialEffects(IWritableShaderSource *source);
+
+	/// True if any material hook or full override is currently applied.
+	bool hasActiveMaterialEffects() const;
+
+	/// Restore the built-in sources of all active hooks.
+	bool restoreMaterialHooks(IWritableShaderSource *source);
+	/// Restore both built-in sources of all active full overrides.
+	bool restoreMaterialOverrides(IWritableShaderSource *source);
+
 	/**
 	 * Append all passes to the pipeline.
 	 *
@@ -121,10 +153,13 @@ public:
 	 * @param input_texture texture index holding the built-in final output
 	 * @param scale base scale factor of the render targets
 	 * @param client client used to access the video driver
+	 * @param final_target if not nullptr, the last pass renders directly into
+	 *        this target instead of allocating an unused ping-pong texture
 	 * @return the last appended step, or nullptr if the pack has no passes
 	 */
 	RenderStep *appendPasses(RenderPipeline *pipeline, TextureBuffer *buffer,
-			u8 input_texture, v2f scale, Client *client);
+			u8 input_texture, v2f scale, Client *client,
+			RenderTarget *final_target = nullptr);
 
 private:
 	struct Pass
@@ -169,17 +204,29 @@ private:
 
 	bool loadFromSetting(Client *client);
 	bool loadMaterialHook(Client *client, const std::string &pack_dir,
-			const std::string &filename, MaterialHook &hook);
+			const std::string &filename, MaterialHook &hook,
+			DeclaredUniformTypes &declared_uniforms);
 	bool loadMaterialOverride(Client *client, const std::string &pack_dir,
 			bool has_vertex, const std::string &vertex_file,
 			bool has_fragment, const std::string &fragment_file,
-			MaterialOverride &mat_override);
+			MaterialOverride &mat_override,
+			DeclaredUniformTypes &declared_uniforms);
 	bool loadPass(const std::string &pack_dir, const std::string &pass_name,
 			const Settings &conf, Pass &pass,
 			std::vector<ShaderPackUniform> &uniforms);
+	/**
+	 * Compile a curated set of material variants of the applied hooks and
+	 * overrides. A failing variant disables the material effects of the
+	 * offending shader instead of leaving a source that the deferred content
+	 * rebuild would reject.
+	 *
+	 * @return true if any material effects were disabled
+	 */
+	bool validateMaterialVariants(IWritableShaderSource *source);
 
 	std::string m_name;
 	bool m_defer_rebuild = false;
+	bool m_active = true;
 	std::vector<Pass> m_passes;
 	// Supported material hooks. Both snippets share a single shader rebuild.
 	std::array<MaterialHook, 2> m_material_hooks = {{
@@ -205,5 +252,17 @@ void preload(Client *client);
 
 /// The pack loaded by preload(), or nullptr if none is active.
 ShaderPack *getPreloaded();
+
+/**
+ * Disable the pack loaded by preload() after a failed shader rebuild.
+ *
+ * Undoes the pack's material effects and clears the preloaded pack. The caller
+ * must rebuild the shader source afterwards. Post-processing passes are
+ * dropped as well because the whole pack is disabled.
+ *
+ * @return true if a pack was preloaded (whether or not it had material
+ *         effects), false if there was no pack to disable.
+ */
+bool disablePreloaded(Client *client);
 
 } // namespace shaderpack

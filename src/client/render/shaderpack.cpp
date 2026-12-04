@@ -21,6 +21,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <limits>
 #include <string_view>
@@ -40,6 +41,11 @@ MaterialUniformStore &materialUniformStore()
 
 std::unique_ptr<ShaderPack> g_preloaded_pack;
 
+// Defined below; used by the uniform setters above their definitions.
+const char *uniform_type_name(ShaderPackUniform::Type type);
+bool set_uniform_value(const ShaderPackUniform &uniform,
+		video::IMaterialRendererServices *services);
+
 /**
  * Sets the constants declared in pack.conf as `u_<name>` uniforms.
  *
@@ -56,32 +62,29 @@ public:
 	void onSetUniforms(video::IMaterialRendererServices *services) override
 	{
 		// The material renderer object changes when shaders are rebuilt, so
-		// refresh the cached locations in that case.
+		// refresh the cached locations in that case. Give previously rejected
+		// uniforms another chance on the new shader.
 		if (m_services != services) {
 			m_services = services;
-			for (ShaderPackUniform &uniform : m_uniforms)
+			for (ShaderPackUniform &uniform : m_uniforms) {
 				uniform.id = services->getPixelShaderConstantID(uniform.name.c_str());
+				uniform.warned = false;
+			}
 		}
 
-		for (const ShaderPackUniform &uniform : m_uniforms) {
-			if (uniform.id < 0)
+		for (ShaderPackUniform &uniform : m_uniforms) {
+			if (uniform.id < 0 || uniform.warned)
 				continue;
 
-			switch (uniform.type) {
-			case ShaderPackUniform::Type::FLOAT:
-				services->setPixelShaderConstant(uniform.id, uniform.values, 1);
-				break;
-			case ShaderPackUniform::Type::VEC3:
-				services->setPixelShaderConstant(uniform.id, uniform.values, 3);
-				break;
-			case ShaderPackUniform::Type::VEC4:
-				services->setPixelShaderConstant(uniform.id, uniform.values, 4);
-				break;
-			case ShaderPackUniform::Type::INT:
-			case ShaderPackUniform::Type::BOOL:
-				services->setPixelShaderConstant(uniform.id, &uniform.integer, 1);
-				break;
-			}
+			if (set_uniform_value(uniform, services))
+				continue;
+
+			uniform.warned = true;
+			warningstream << "Shader pack: cannot set uniform \""
+				<< uniform.name << "\" as "
+				<< uniform_type_name(uniform.type)
+				<< "; check the type declared in the GLSL source"
+				<< std::endl;
 		}
 	}
 
@@ -107,32 +110,29 @@ public:
 	void onSetUniforms(video::IMaterialRendererServices *services) override
 	{
 		// The material renderer object changes when shaders are rebuilt, so
-		// refresh the cached locations in that case.
+		// refresh the cached locations in that case. Give previously rejected
+		// uniforms another chance on the new shader.
 		if (m_services != services) {
 			m_services = services;
-			for (ShaderPackUniform &uniform : m_uniforms)
+			for (ShaderPackUniform &uniform : m_uniforms) {
 				uniform.id = services->getPixelShaderConstantID(uniform.name.c_str());
+				uniform.warned = false;
+			}
 		}
 
-		for (const ShaderPackUniform &uniform : m_uniforms) {
-			if (uniform.id < 0)
+		for (ShaderPackUniform &uniform : m_uniforms) {
+			if (uniform.id < 0 || uniform.warned)
 				continue;
 
-			switch (uniform.type) {
-			case ShaderPackUniform::Type::FLOAT:
-				services->setPixelShaderConstant(uniform.id, uniform.values, 1);
-				break;
-			case ShaderPackUniform::Type::VEC3:
-				services->setPixelShaderConstant(uniform.id, uniform.values, 3);
-				break;
-			case ShaderPackUniform::Type::VEC4:
-				services->setPixelShaderConstant(uniform.id, uniform.values, 4);
-				break;
-			case ShaderPackUniform::Type::INT:
-			case ShaderPackUniform::Type::BOOL:
-				services->setPixelShaderConstant(uniform.id, &uniform.integer, 1);
-				break;
-			}
+			if (set_uniform_value(uniform, services))
+				continue;
+
+			uniform.warned = true;
+			warningstream << "Shader pack: cannot set uniform \""
+				<< uniform.name << "\" as "
+				<< uniform_type_name(uniform.type)
+				<< "; check the type declared in the GLSL source"
+				<< std::endl;
 		}
 	}
 
@@ -256,6 +256,15 @@ bool parse_uniform(const std::string &name, const std::string &text,
 		return parse_float(parts[0], out.values[0]);
 	}
 
+	if (parts.size() == 2) {
+		out.type = ShaderPackUniform::Type::VEC2;
+		for (size_t i = 0; i < parts.size(); ++i) {
+			if (!parse_float(parts[i], out.values[i]))
+				return false;
+		}
+		return true;
+	}
+
 	if (parts.size() == 3 || parts.size() == 4) {
 		out.type = parts.size() == 3 ? ShaderPackUniform::Type::VEC3 :
 				ShaderPackUniform::Type::VEC4;
@@ -278,10 +287,258 @@ bool is_safe_filename(const std::string &filename)
 			filename.find(':') == std::string::npos;
 }
 
+const char *uniform_type_name(ShaderPackUniform::Type type)
+{
+	switch (type) {
+	case ShaderPackUniform::Type::FLOAT: return "float";
+	case ShaderPackUniform::Type::INT: return "int";
+	case ShaderPackUniform::Type::BOOL: return "bool";
+	case ShaderPackUniform::Type::VEC2: return "vec2";
+	case ShaderPackUniform::Type::VEC3: return "vec3";
+	case ShaderPackUniform::Type::VEC4: return "vec4";
+	}
+	return "unknown";
+}
+
+/// Set a uniform using the type the pack configured or the GLSL declared.
+/// @return false if the material renderer rejected the value.
+bool set_uniform_value(const ShaderPackUniform &uniform,
+		video::IMaterialRendererServices *services)
+{
+	switch (uniform.type) {
+	case ShaderPackUniform::Type::FLOAT:
+		return services->setPixelShaderConstant(uniform.id, uniform.values, 1);
+	case ShaderPackUniform::Type::VEC2:
+		return services->setPixelShaderConstant(uniform.id, uniform.values, 2);
+	case ShaderPackUniform::Type::VEC3:
+		return services->setPixelShaderConstant(uniform.id, uniform.values, 3);
+	case ShaderPackUniform::Type::VEC4:
+		return services->setPixelShaderConstant(uniform.id, uniform.values, 4);
+	case ShaderPackUniform::Type::INT:
+	case ShaderPackUniform::Type::BOOL:
+		return services->setPixelShaderConstant(uniform.id, &uniform.integer, 1);
+	}
+	return false;
+}
+
+bool is_identifier_char(char c)
+{
+	return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+}
+
+bool is_valid_identifier(const std::string &value)
+{
+	if (value.empty() || std::isdigit(static_cast<unsigned char>(value[0])))
+		return false;
+	for (char c : value) {
+		if (!is_identifier_char(c))
+			return false;
+	}
+	return true;
+}
+
+bool uniform_type_from_token(const std::string &token,
+		ShaderPackUniform::Type &type)
+{
+	if (token == "float")
+		type = ShaderPackUniform::Type::FLOAT;
+	else if (token == "int")
+		type = ShaderPackUniform::Type::INT;
+	else if (token == "bool")
+		type = ShaderPackUniform::Type::BOOL;
+	else if (token == "vec2")
+		type = ShaderPackUniform::Type::VEC2;
+	else if (token == "vec3")
+		type = ShaderPackUniform::Type::VEC3;
+	else if (token == "vec4")
+		type = ShaderPackUniform::Type::VEC4;
+	else
+		return false;
+	return true;
+}
+
+/// Remove GLSL line and block comments so declarations inside them are ignored.
+std::string strip_glsl_comments(std::string_view source)
+{
+	std::string result;
+	result.reserve(source.size());
+	for (size_t i = 0; i < source.size();) {
+		if (source[i] == '/' && i + 1 < source.size() && source[i + 1] == '/') {
+			i += 2;
+			while (i < source.size() && source[i] != '\n')
+				++i;
+		} else if (source[i] == '/' && i + 1 < source.size() &&
+				source[i + 1] == '*') {
+			i += 2;
+			while (i + 1 < source.size() &&
+					!(source[i] == '*' && source[i + 1] == '/')) {
+				if (source[i] == '\n')
+					result += '\n';
+				++i;
+			}
+			if (i + 1 < source.size())
+				i += 2;
+		} else {
+			result += source[i++];
+		}
+	}
+	return result;
+}
+
+/**
+ * Record the declared type of every `uniform u_<name>` in @p source.
+ *
+ * Only uniforms starting with `u_` are considered; those are the names the
+ * pack configuration exposes. Precision and layout qualifiers are ignored.
+ */
+void collect_uniform_declarations(const std::string &source,
+		DeclaredUniformTypes &out)
+{
+	const std::string code = strip_glsl_comments(source);
+	size_t pos = 0;
+	while ((pos = code.find("uniform", pos)) != std::string::npos) {
+		const size_t name_start = pos + 7;
+		const bool left_boundary = pos == 0 || !is_identifier_char(code[pos - 1]);
+		const bool right_boundary = name_start >= code.size() ||
+				!is_identifier_char(code[name_start]);
+		if (!left_boundary || !right_boundary) {
+			pos = name_start;
+			continue;
+		}
+
+		const size_t end = code.find(';', name_start);
+		if (end == std::string::npos)
+			break;
+
+		std::vector<std::string> tokens;
+		std::string current;
+		for (size_t i = name_start; i < end; ++i) {
+			const char c = code[i];
+			if (std::isspace(static_cast<unsigned char>(c)) || c == ',' ||
+					c == '=' || c == '(' || c == ')' || c == '[' ||
+					c == ']') {
+				if (!current.empty()) {
+					tokens.push_back(std::move(current));
+					current.clear();
+				}
+			} else {
+				current += c;
+			}
+		}
+		if (!current.empty())
+			tokens.push_back(std::move(current));
+
+		bool found_type = false;
+		ShaderPackUniform::Type type = ShaderPackUniform::Type::FLOAT;
+		for (const std::string &token : tokens) {
+			if (!found_type) {
+				if (uniform_type_from_token(token, type))
+					found_type = true;
+				continue;
+			}
+			if (str_starts_with(token, "u_") && is_valid_identifier(token))
+				out[token] = type;
+		}
+
+		pos = end + 1;
+	}
+}
+
+/// Coerce a configured value to the type declared in the GLSL source.
+void coerce_uniform(ShaderPackUniform &uniform, const std::string &text,
+		ShaderPackUniform::Type declared)
+{
+	std::string value = trim_str(text);
+	if (value.size() >= 2 && value.front() == '(' && value.back() == ')')
+		value = trim_str(std::string_view(value).substr(1, value.size() - 2));
+
+	const std::vector<std::string> parts = split_components(value);
+
+	// The literal may be a bool even when the shader wants a number.
+	auto parse_scalar = [](const std::string &part, float &out) {
+		const std::string trimmed = trim_str(part);
+		const std::string lower = lowercase(trimmed);
+		if (lower == "true") {
+			out = 1.0f;
+			return true;
+		}
+		if (lower == "false") {
+			out = 0.0f;
+			return true;
+		}
+		return parse_float(trimmed, out);
+	};
+
+	uniform.type = declared;
+	uniform.integer = 0;
+	for (float &component : uniform.values)
+		component = 0.0f;
+
+	switch (declared) {
+	case ShaderPackUniform::Type::FLOAT: {
+		float parsed;
+		if (!parts.empty() && parse_scalar(parts[0], parsed))
+			uniform.values[0] = parsed;
+		break;
+	}
+	case ShaderPackUniform::Type::INT:
+	case ShaderPackUniform::Type::BOOL: {
+		const std::string scalar = parts.empty() ? value : parts[0];
+		s32 parsed;
+		if (!parse_integer(scalar, parsed)) {
+			float as_float;
+			if (parse_scalar(scalar, as_float))
+				parsed = static_cast<s32>(as_float);
+			else
+				parsed = 0;
+		}
+		uniform.integer = parsed;
+		break;
+	}
+	case ShaderPackUniform::Type::VEC2:
+	case ShaderPackUniform::Type::VEC3:
+	case ShaderPackUniform::Type::VEC4: {
+		size_t count = 4;
+		if (declared == ShaderPackUniform::Type::VEC2)
+			count = 2;
+		else if (declared == ShaderPackUniform::Type::VEC3)
+			count = 3;
+		for (size_t i = 0; i < parts.size() && i < count; ++i) {
+			float parsed;
+			if (parse_scalar(parts[i], parsed))
+				uniform.values[i] = parsed;
+		}
+		break;
+	}
+	}
+}
+
+/// Apply the types collected from the GLSL sources to configured uniforms.
+void apply_declared_uniform_types(const DeclaredUniformTypes &declared,
+		std::vector<ShaderPackUniform> &uniforms,
+		const std::vector<std::string> &raw_values)
+{
+	for (size_t i = 0; i < uniforms.size() && i < raw_values.size(); ++i) {
+		auto it = declared.find(uniforms[i].name);
+		if (it != declared.end())
+			coerce_uniform(uniforms[i], raw_values[i], it->second);
+	}
+}
+
 bool read_file(const std::string &path, std::string &out)
 {
 	out.clear();
-	return fs::ReadFile(path, out, true) && !out.empty();
+	if (!fs::ReadFile(path, out, true) || out.empty())
+		return false;
+
+	// Strip a UTF-8 BOM. Editors like Notepad may add one, but it is invalid
+	// at the start of GLSL source and would confuse the shader compiler.
+	if (out.size() >= 3 &&
+			static_cast<unsigned char>(out[0]) == 0xEF &&
+			static_cast<unsigned char>(out[1]) == 0xBB &&
+			static_cast<unsigned char>(out[2]) == 0xBF)
+		out.erase(0, 3);
+	return true;
 }
 
 } // namespace
@@ -335,6 +592,82 @@ void preload(Client *client)
 ShaderPack *getPreloaded()
 {
 	return g_preloaded_pack.get();
+}
+
+bool disablePreloaded(Client *client)
+{
+	if (!g_preloaded_pack)
+		return false;
+
+	IWritableShaderSource *source = client ? client->getShaderSource() : nullptr;
+	g_preloaded_pack->disableMaterialEffects(source);
+	// The pack is unusable now: drop it so addPostProcessing() and
+	// addShaderPackOnly() do not append its passes to the next pipeline.
+	g_preloaded_pack.reset();
+	return true;
+}
+
+bool ShaderPack::hasActiveMaterialEffects() const
+{
+	for (const MaterialHook &hook : m_material_hooks) {
+		if (hook.active)
+			return true;
+	}
+	for (const MaterialOverride &mat_override : m_material_overrides) {
+		if (mat_override.active)
+			return true;
+	}
+	return false;
+}
+
+bool ShaderPack::restoreMaterialHooks(IWritableShaderSource *source)
+{
+	bool restored = false;
+	for (MaterialHook &hook : m_material_hooks) {
+		if (!hook.active)
+			continue;
+		if (source) {
+			source->insertSourceShader(hook.shader_name,
+					"opengl_fragment.glsl", hook.original);
+		}
+		hook.original.clear();
+		hook.active = false;
+		restored = true;
+	}
+	return restored;
+}
+
+bool ShaderPack::restoreMaterialOverrides(IWritableShaderSource *source)
+{
+	bool restored = false;
+	for (MaterialOverride &mat_override : m_material_overrides) {
+		if (!mat_override.active)
+			continue;
+		// Restoring both sides is harmless and makes sure a partially applied
+		// override can never leak into the next pack load.
+		if (source) {
+			source->insertSourceShader(mat_override.shader_name,
+					"opengl_vertex.glsl", mat_override.original_vertex);
+			source->insertSourceShader(mat_override.shader_name,
+					"opengl_fragment.glsl", mat_override.original_fragment);
+		}
+		mat_override.original_vertex.clear();
+		mat_override.original_fragment.clear();
+		mat_override.has_vertex = false;
+		mat_override.has_fragment = false;
+		mat_override.active = false;
+		restored = true;
+	}
+	return restored;
+}
+
+void ShaderPack::disableMaterialEffects(IWritableShaderSource *source)
+{
+	restoreMaterialOverrides(source);
+	restoreMaterialHooks(source);
+	clearMaterialUniforms();
+	m_passes.clear();
+	m_active = false;
 }
 
 bool ShaderPack::loadFromSetting(Client *client)
@@ -432,12 +765,17 @@ bool ShaderPack::loadFromSetting(Client *client)
 
 	std::vector<ShaderPackUniform> nodes_uniforms;
 	std::vector<ShaderPackUniform> objects_uniforms;
+	// Raw configured values, aligned with the uniforms above. Needed later to
+	// re-parse the value once the GLSL declared type is known.
+	std::vector<std::string> nodes_uniform_values;
+	std::vector<std::string> objects_uniform_values;
 
 	// Parse material uniforms before any shader source is touched, so that an
 	// invalid value rejects the pack without applying partial changes.
 	auto load_material_uniforms = [&](const std::string &prefix,
 			const std::string &scope,
-			std::vector<ShaderPackUniform> &uniforms) {
+			std::vector<ShaderPackUniform> &uniforms,
+			std::vector<std::string> &raw_values) {
 		for (const std::string &key : conf.getNames()) {
 			if (!str_starts_with(key, prefix))
 				continue;
@@ -469,12 +807,14 @@ bool ShaderPack::loadFromSetting(Client *client)
 				return false;
 			}
 			uniforms.push_back(std::move(uniform));
+			raw_values.push_back(std::move(uniform_value));
 		}
 		return true;
 	};
-	if (!load_material_uniforms("nodes.uniform.", "nodes", nodes_uniforms) ||
+	if (!load_material_uniforms("nodes.uniform.", "nodes", nodes_uniforms,
+			nodes_uniform_values) ||
 			!load_material_uniforms("objects.uniform.", "objects",
-					objects_uniforms))
+					objects_uniforms, objects_uniform_values))
 		return false;
 
 	const bool has_material_uniforms = !nodes_uniforms.empty() ||
@@ -497,69 +837,10 @@ bool ShaderPack::loadFromSetting(Client *client)
 		return false;
 	}
 
-	auto has_active_material_hooks = [&]() {
-		for (const MaterialHook &hook : m_material_hooks) {
-			if (hook.active)
-				return true;
-		}
-		return false;
-	};
-
-	auto has_active_material_overrides = [&]() {
-		for (const MaterialOverride &mat_override : m_material_overrides) {
-			if (mat_override.active)
-				return true;
-		}
-		return false;
-	};
-
-	// Restore the built-in sources of all active hooks. The caller is
-	// responsible for rebuilding the shaders afterwards.
-	auto restore_material_hooks = [&]() {
-		bool restored = false;
-		for (MaterialHook &hook : m_material_hooks) {
-			if (!hook.active)
-				continue;
-			source->insertSourceShader(hook.shader_name,
-					"opengl_fragment.glsl", hook.original);
-			hook.original.clear();
-			hook.active = false;
-			restored = true;
-		}
-		return restored;
-	};
-
-	// Restore both built-in sources of all active full overrides. Restoring
-	// both sides is harmless and makes sure a partially applied override can
-	// never leak into the next pack load.
-	auto restore_material_overrides = [&]() {
-		bool restored = false;
-		for (MaterialOverride &mat_override : m_material_overrides) {
-			if (!mat_override.active)
-				continue;
-			source->insertSourceShader(mat_override.shader_name,
-					"opengl_vertex.glsl", mat_override.original_vertex);
-			source->insertSourceShader(mat_override.shader_name,
-					"opengl_fragment.glsl", mat_override.original_fragment);
-			mat_override.original_vertex.clear();
-			mat_override.original_fragment.clear();
-			mat_override.has_vertex = false;
-			mat_override.has_fragment = false;
-			mat_override.active = false;
-			restored = true;
-		}
-		return restored;
-	};
-
-	// Install the material uniforms before the overrides and hooks are
-	// validated, so that the variants compiled below already receive their
-	// setters.
-	bool material_uniforms_active = false;
-	if (has_material_uniforms) {
-		setMaterialUniforms(std::move(nodes_uniforms),
-				std::move(objects_uniforms));
-		material_uniforms_active = true;
-	}
+	// Declared uniforms collected from the applied GLSL sources. Used below to
+	// coerce the configured values to the type the shader expects.
+	DeclaredUniformTypes nodes_declared_uniforms;
+	DeclaredUniformTypes objects_declared_uniforms;
 
 	// Apply and validate full material replacements before the hooks. A
 	// configured override that cannot be read or compiled is rolled back and
@@ -567,7 +848,8 @@ bool ShaderPack::loadFromSetting(Client *client)
 	auto load_override = [&](bool has_vertex, const std::string &vertex_file,
 			const char *vertex_key, bool has_fragment,
 			const std::string &fragment_file, const char *fragment_key,
-			MaterialOverride &mat_override) {
+			MaterialOverride &mat_override,
+			DeclaredUniformTypes &declared_uniforms) {
 		if (has_vertex && !is_safe_filename(vertex_file)) {
 			warningstream << "Shader pack \"" << pack_name << "\": invalid \""
 				<< vertex_key << "\" file name \"" << vertex_file
@@ -583,31 +865,34 @@ bool ShaderPack::loadFromSetting(Client *client)
 		if (!has_vertex && !has_fragment)
 			return;
 		if (!loadMaterialOverride(client, pack_dir, has_vertex, vertex_file,
-				has_fragment, fragment_file, mat_override)) {
+				has_fragment, fragment_file, mat_override,
+				declared_uniforms)) {
 			// loadMaterialOverride() already logged the reason.
 		}
 	};
 	if (nodes_vertex_configured || nodes_fragment_configured)
 		load_override(nodes_vertex_configured, nodes_vertex_file,
 				"nodes.vertex", nodes_fragment_configured,
-				nodes_fragment_file, "nodes.fragment", m_material_overrides[0]);
+				nodes_fragment_file, "nodes.fragment", m_material_overrides[0],
+				nodes_declared_uniforms);
 	if (objects_vertex_configured || objects_fragment_configured)
 		load_override(objects_vertex_configured, objects_vertex_file,
 				"objects.vertex", objects_fragment_configured,
 				objects_fragment_file, "objects.fragment",
-				m_material_overrides[1]);
+				m_material_overrides[1], objects_declared_uniforms);
 
 	// Apply and validate the material hooks before compiling the pack passes.
 	// A failed hook is rolled back and only disables that hook; existing or
 	// later post-processing passes still work.
 	auto load_hook = [&](const char *key, const std::string &filename,
-			MaterialHook &hook) {
+			MaterialHook &hook, DeclaredUniformTypes &declared_uniforms) {
 		if (!is_safe_filename(filename)) {
 			warningstream << "Shader pack \"" << pack_name << "\": invalid \""
 				<< key << "\" file name \"" << filename << "\"" << std::endl;
 			return;
 		}
-		if (!loadMaterialHook(client, pack_dir, filename, hook)) {
+		if (!loadMaterialHook(client, pack_dir, filename, hook,
+				declared_uniforms)) {
 			// loadMaterialHook() already logged the reason.
 		}
 	};
@@ -620,7 +905,7 @@ bool ShaderPack::loadFromSetting(Client *client)
 				"override is active" << std::endl;
 		} else {
 			load_hook("nodes.fragment_hook", nodes_hook_file,
-					m_material_hooks[0]);
+					m_material_hooks[0], nodes_declared_uniforms);
 		}
 	}
 	if (objects_hook_configured) {
@@ -630,8 +915,38 @@ bool ShaderPack::loadFromSetting(Client *client)
 				"shader override is active" << std::endl;
 		} else {
 			load_hook("objects.fragment_hook", objects_hook_file,
-					m_material_hooks[1]);
+					m_material_hooks[1], objects_declared_uniforms);
 		}
+	}
+
+	// Coerce the configured values to the types declared by the applied GLSL
+	// sources. Without this an integer literal such as `= 1` would use the int
+	// setter for a `uniform float` and silently stay 0, and a vec3/vec4
+	// mismatch would fail silently as well.
+	apply_declared_uniform_types(nodes_declared_uniforms, nodes_uniforms,
+			nodes_uniform_values);
+	apply_declared_uniform_types(objects_declared_uniforms, objects_uniforms,
+			objects_uniform_values);
+
+	// Install the material uniforms before the final rebuild so the material
+	// setters use the coerced types.
+	bool material_uniforms_active = false;
+	if (has_material_uniforms) {
+		setMaterialUniforms(std::move(nodes_uniforms),
+				std::move(objects_uniforms));
+		material_uniforms_active = true;
+	}
+
+	// Validate a curated matrix of common material variants now. This catches
+	// hooks and overrides that only break for e.g. leaves, water or alpha
+	// materials. Runtime-only variants (array textures, skinning, unusual
+	// drawtypes) may still fail; the content rebuild in
+	// Client::afterContentReceived() is the final safety net.
+	const bool variants_disabled = validateMaterialVariants(source);
+	if (has_material_uniforms) {
+		const MaterialUniformStore &store = materialUniformStore();
+		material_uniforms_active =
+				!store.nodes.empty() || !store.objects.empty();
 	}
 
 	// Rebuild once for all overrides, hooks and uniforms. The validation
@@ -639,8 +954,8 @@ bool ShaderPack::loadFromSetting(Client *client)
 	// validates every cached variant and attaches the material setters to the
 	// node and object shaders.
 	if (!m_defer_rebuild &&
-			(has_active_material_overrides() || has_active_material_hooks() ||
-			material_uniforms_active)) {
+			(hasActiveMaterialEffects() || material_uniforms_active ||
+			variants_disabled)) {
 		try {
 			source->rebuildShaders();
 		} catch (const std::exception &e) {
@@ -648,8 +963,8 @@ bool ShaderPack::loadFromSetting(Client *client)
 				"rebuild shaders for the material overrides, hooks or "
 				"uniforms: " << e.what() << "; using the built-in shaders"
 				<< std::endl;
-			restore_material_overrides();
-			restore_material_hooks();
+			restoreMaterialOverrides(source);
+			restoreMaterialHooks(source);
 			if (material_uniforms_active) {
 				clearMaterialUniforms();
 				material_uniforms_active = false;
@@ -664,8 +979,8 @@ bool ShaderPack::loadFromSetting(Client *client)
 		}
 	}
 
-	if (pass_names.empty() && !has_active_material_overrides() &&
-			!has_active_material_hooks() && !material_uniforms_active) {
+	if (pass_names.empty() && !hasActiveMaterialEffects() &&
+			!material_uniforms_active) {
 		warningstream << "Shader pack \"" << pack_name << "\": has no usable "
 			"passes, material override, material hook or material uniform"
 			<< std::endl;
@@ -674,8 +989,8 @@ bool ShaderPack::loadFromSetting(Client *client)
 	}
 
 	auto rollback_material_shaders = [&]() {
-		const bool restored_overrides = restore_material_overrides();
-		const bool restored_hooks = restore_material_hooks();
+		const bool restored_overrides = restoreMaterialOverrides(source);
+		const bool restored_hooks = restoreMaterialHooks(source);
 		const bool had_uniforms = material_uniforms_active;
 		if (had_uniforms) {
 			clearMaterialUniforms();
@@ -700,6 +1015,17 @@ bool ShaderPack::loadFromSetting(Client *client)
 
 	std::vector<std::vector<ShaderPackUniform>> pass_uniforms;
 	for (const std::string &pass_name : pass_names) {
+		// These names collide with the material configuration keys, so they
+		// cannot be used for post-processing passes.
+		if (pass_name == "nodes" || pass_name == "objects" ||
+				pass_name == "passes") {
+			warningstream << "Shader pack \"" << pack_name << "\": pass name \""
+				<< pass_name << "\" is reserved for material settings"
+				<< std::endl;
+			rollback_material_shaders();
+			m_passes.clear();
+			return false;
+		}
 		if (!is_safe_filename(pass_name)) {
 			warningstream << "Shader pack \"" << pack_name
 				<< "\": invalid pass name \"" << pass_name << "\""
@@ -747,9 +1073,23 @@ bool ShaderPack::loadFromSetting(Client *client)
 
 	infostream << "Shader pack \"" << m_name << "\": loaded "
 		<< m_passes.size() << " pass(es) from " << pack_dir;
-	if (has_active_material_overrides())
+	bool logged_override = false;
+	for (const MaterialOverride &mat_override : m_material_overrides) {
+		if (mat_override.active) {
+			logged_override = true;
+			break;
+		}
+	}
+	bool logged_hook = false;
+	for (const MaterialHook &hook : m_material_hooks) {
+		if (hook.active) {
+			logged_hook = true;
+			break;
+		}
+	}
+	if (logged_override)
 		infostream << " with a full material override";
-	if (has_active_material_hooks())
+	if (logged_hook)
 		infostream << " with a material hook";
 	if (material_uniforms_active)
 		infostream << " with material uniforms";
@@ -758,7 +1098,8 @@ bool ShaderPack::loadFromSetting(Client *client)
 }
 
 bool ShaderPack::loadMaterialHook(Client *client, const std::string &pack_dir,
-		const std::string &filename, MaterialHook &hook)
+		const std::string &filename, MaterialHook &hook,
+		DeclaredUniformTypes &declared_uniforms)
 {
 	IWritableShaderSource *source = client->getShaderSource();
 	if (!source)
@@ -771,6 +1112,11 @@ bool ShaderPack::loadMaterialHook(Client *client, const std::string &pack_dir,
 			<< snippet_path << "\"; material hook disabled" << std::endl;
 		return false;
 	}
+
+	// Remember the declared types of `u_*` uniforms in this snippet so the
+	// configured values can be coerced to the right setter.
+	DeclaredUniformTypes hook_declared;
+	collect_uniform_declarations(snippet, hook_declared);
 
 	const std::string shader_path = getShaderPath(hook.shader_name,
 			"opengl_fragment.glsl");
@@ -870,6 +1216,8 @@ bool ShaderPack::loadMaterialHook(Client *client, const std::string &pack_dir,
 
 	hook.original = std::move(original);
 	hook.active = true;
+	for (const auto &entry : hook_declared)
+		declared_uniforms[entry.first] = entry.second;
 	infostream << "Shader pack \"" << m_name << "\": material hook \""
 		<< filename << "\" applied to " << hook.shader_name << std::endl;
 	return true;
@@ -878,7 +1226,8 @@ bool ShaderPack::loadMaterialHook(Client *client, const std::string &pack_dir,
 bool ShaderPack::loadMaterialOverride(Client *client,
 		const std::string &pack_dir, bool has_vertex,
 		const std::string &vertex_file, bool has_fragment,
-		const std::string &fragment_file, MaterialOverride &mat_override)
+		const std::string &fragment_file, MaterialOverride &mat_override,
+		DeclaredUniformTypes &declared_uniforms)
 {
 	IWritableShaderSource *source = client->getShaderSource();
 	if (!source)
@@ -975,6 +1324,9 @@ bool ShaderPack::loadMaterialOverride(Client *client,
 		return false;
 	}
 
+	// The fragment source defines the uniforms the pack may set.
+	collect_uniform_declarations(fragment_source, declared_uniforms);
+
 	mat_override.original_vertex = std::move(original_vertex);
 	mat_override.original_fragment = std::move(original_fragment);
 	mat_override.has_vertex = has_vertex;
@@ -1032,6 +1384,10 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 			<< fragment_path << "\"" << std::endl;
 		return false;
 	}
+
+	// Uniforms used by the pass are declared in its fragment shader.
+	DeclaredUniformTypes pass_declared;
+	collect_uniform_declarations(pass.fragment_source, pass_declared);
 
 	if (conf.existsLocal(scale_key)) {
 		std::string scale_value;
@@ -1108,14 +1464,127 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 				<< uniform_name << "\" (" << uniform_value << ")" << std::endl;
 			return false;
 		}
+		// Match the type declared in the pass fragment shader instead of the
+		// literal, so e.g. `= 1` works for a `uniform float`.
+		auto declared = pass_declared.find("u_" + uniform_name);
+		if (declared != pass_declared.end())
+			coerce_uniform(uniform, uniform_value, declared->second);
 		uniforms.push_back(std::move(uniform));
 	}
 
 	return true;
 }
 
+bool ShaderPack::validateMaterialVariants(IWritableShaderSource *source)
+{
+	if (!source)
+		return false;
+
+	// Curated list of common variants. This is intentionally small so world
+	// entry stays fast; runtime-only variants (array textures, skinning,
+	// unusual drawtypes) are still covered by the content-rebuild fallback in
+	// Client::afterContentReceived().
+	static const std::pair<MaterialType, NodeDrawType> nodes_variants[] = {
+		{TILE_MATERIAL_OPAQUE, NDT_NORMAL},
+		{TILE_MATERIAL_BASIC, NDT_NORMAL},
+		{TILE_MATERIAL_ALPHA, NDT_NORMAL},
+		{TILE_MATERIAL_WAVING_LEAVES, NDT_PLANTLIKE},
+		{TILE_MATERIAL_WAVING_PLANTS, NDT_PLANTLIKE},
+		{TILE_MATERIAL_WAVING_LIQUID_BASIC, NDT_LIQUID},
+		{TILE_MATERIAL_WAVING_LIQUID_TRANSPARENT, NDT_FLOWINGLIQUID},
+		{TILE_MATERIAL_LIQUID_TRANSPARENT, NDT_LIQUID},
+		{TILE_MATERIAL_PLAIN, NDT_NORMAL},
+		{TILE_MATERIAL_PLAIN_ALPHA, NDT_NORMAL},
+	};
+	static const std::pair<MaterialType, NodeDrawType> objects_variants[] = {
+		{TILE_MATERIAL_BASIC, NDT_NORMAL},
+		{TILE_MATERIAL_ALPHA, NDT_NORMAL},
+		{TILE_MATERIAL_PLAIN, NDT_NORMAL},
+		{TILE_MATERIAL_PLAIN_ALPHA, NDT_NORMAL},
+	};
+
+	auto shader_has_effects = [&](const char *shader_name) {
+		for (const MaterialHook &hook : m_material_hooks) {
+			if (hook.active && hook.shader_name == shader_name)
+				return true;
+		}
+		for (const MaterialOverride &mat_override : m_material_overrides) {
+			if (mat_override.active &&
+					mat_override.shader_name == shader_name)
+				return true;
+		}
+		return false;
+	};
+
+	auto disable_shader_effects = [&](const char *shader_name) {
+		for (MaterialHook &hook : m_material_hooks) {
+			if (!hook.active || hook.shader_name != shader_name)
+				continue;
+			source->insertSourceShader(hook.shader_name,
+					"opengl_fragment.glsl", hook.original);
+			hook.original.clear();
+			hook.active = false;
+		}
+		for (MaterialOverride &mat_override : m_material_overrides) {
+			if (!mat_override.active ||
+					mat_override.shader_name != shader_name)
+				continue;
+			source->insertSourceShader(mat_override.shader_name,
+					"opengl_vertex.glsl", mat_override.original_vertex);
+			source->insertSourceShader(mat_override.shader_name,
+					"opengl_fragment.glsl", mat_override.original_fragment);
+			mat_override.original_vertex.clear();
+			mat_override.original_fragment.clear();
+			mat_override.has_vertex = false;
+			mat_override.has_fragment = false;
+			mat_override.active = false;
+		}
+		MaterialUniformStore &store = materialUniformStore();
+		if (strcmp(shader_name, "nodes_shader") == 0)
+			store.nodes.clear();
+		else if (strcmp(shader_name, "object_shader") == 0)
+			store.objects.clear();
+	};
+
+	auto validate_matrix = [&](const char *shader_name,
+			const std::pair<MaterialType, NodeDrawType> *variants,
+			size_t count) {
+		if (!shader_has_effects(shader_name))
+			return true;
+		for (size_t i = 0; i < count; ++i) {
+			try {
+				(void)source->getShader(shader_name, variants[i].first,
+						variants[i].second);
+			} catch (const std::exception &e) {
+				warningstream << "Shader pack \"" << m_name << "\": material "
+					"shader \"" << shader_name << "\" failed to compile for "
+					"MATERIAL_TYPE=" << (int)variants[i].first << ", NDT="
+					<< (int)variants[i].second << ": " << e.what()
+					<< "; disabling its material effects and uniforms"
+					<< std::endl;
+				return false;
+			}
+		}
+		return true;
+	};
+
+	bool disabled_effects = false;
+	if (!validate_matrix("nodes_shader", nodes_variants,
+			sizeof(nodes_variants) / sizeof(nodes_variants[0]))) {
+		disable_shader_effects("nodes_shader");
+		disabled_effects = true;
+	}
+	if (!validate_matrix("object_shader", objects_variants,
+			sizeof(objects_variants) / sizeof(objects_variants[0]))) {
+		disable_shader_effects("object_shader");
+		disabled_effects = true;
+	}
+	return disabled_effects;
+}
+
 RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
-		TextureBuffer *buffer, u8 input_texture, v2f scale, Client *client)
+		TextureBuffer *buffer, u8 input_texture, v2f scale, Client *client,
+		RenderTarget *final_target)
 {
 	if (!hasPasses() || !pipeline || !buffer || !client)
 		return nullptr;
@@ -1145,6 +1614,7 @@ RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 
 	for (size_t i = 0; i < m_passes.size(); ++i) {
 		const Pass &pass = m_passes[i];
+		const bool is_last_pass = i + 1 == m_passes.size();
 
 		std::vector<u8> texture_map;
 		texture_map.reserve(pass.inputs.size());
@@ -1168,18 +1638,6 @@ RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 		const int slot = output == TEXTURE_PING_A ? 0 : 1;
 		const v2f output_scale = scale * pass.scale;
 
-		if (!slot_defined[slot]) {
-			buffer->setTexture(output, output_scale,
-					"shaderpack_pass_" + std::to_string(i), color_format);
-			slot_defined[slot] = true;
-			slot_scale[slot] = output_scale;
-		} else if (slot_scale[slot] != output_scale) {
-			warningstream << "Shader pack \"" << m_name << "\": pass \""
-				<< pass.name << "\" requests a different scale than another "
-				"pass sharing its output texture; using the existing size"
-				<< std::endl;
-		}
-
 		PostProcessingStep *step =
 				pipeline->addStep<PostProcessingStep>(pass.shader_id, texture_map);
 		// Scene inputs may be scaled (SSAA, undersampling, pass.scale), so use
@@ -1190,8 +1648,27 @@ RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 				step->setBilinearFilter(k, true);
 		}
 		step->setRenderSource(buffer);
-		step->setRenderTarget(
-				pipeline->createOwned<TextureBufferOutput>(buffer, output));
+
+		if (is_last_pass && final_target) {
+			// The final pass writes straight to the caller's target (usually
+			// the screen), so allocating a ping-pong texture for it would only
+			// waste memory and bandwidth.
+			step->setRenderTarget(final_target);
+		} else {
+			if (!slot_defined[slot]) {
+				buffer->setTexture(output, output_scale,
+						"shaderpack_pass_" + std::to_string(i), color_format);
+				slot_defined[slot] = true;
+				slot_scale[slot] = output_scale;
+			} else if (slot_scale[slot] != output_scale) {
+				warningstream << "Shader pack \"" << m_name << "\": pass \""
+					<< pass.name << "\" requests a different scale than another "
+					"pass sharing its output texture; using the existing size"
+					<< std::endl;
+			}
+			step->setRenderTarget(
+					pipeline->createOwned<TextureBufferOutput>(buffer, output));
+		}
 
 		current = output;
 		last_step = step;

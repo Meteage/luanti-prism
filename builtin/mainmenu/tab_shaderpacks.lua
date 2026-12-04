@@ -8,6 +8,7 @@ local C = mm_theme.COLORS
 local packs = {}
 local scanned = false
 local editing_params = false
+local param_error = nil
 
 local function tex(name)
 	return mm_theme.tex(name)
@@ -43,6 +44,57 @@ end
 
 local function trim(s)
 	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function parse_number(s)
+	local n = tonumber(s)
+	if not n or n ~= n or n == math.huge or n == -math.huge then
+		return nil
+	end
+	return n
+end
+
+-- Mirrors the value parsing in shaderpack.cpp so an invalid override is caught
+-- here instead of rejecting the whole pack on world entry.
+local function valid_param_value(kind, value)
+	value = trim(value)
+	if value == "" then
+		return true
+	end
+	if kind == "bool" then
+		local lower = value:lower()
+		return lower == "true" or lower == "false"
+	elseif kind == "int" then
+		local n = parse_number(value)
+		return n ~= nil and n == math.floor(n) and
+				n >= -2147483648 and n <= 2147483647
+	elseif kind == "float" then
+		return parse_number(value) ~= nil
+	end
+	-- Vectors and unclassified values: allow parentheses and comma/space
+	-- separated components, as the engine does.
+	local lower = value:lower()
+	if lower == "true" or lower == "false" then
+		return true
+	end
+	if value:sub(1, 1) == "(" and value:sub(-1) == ")" then
+		value = trim(value:sub(2, -2))
+	end
+	local parts = {}
+	for part in value:gmatch("[^,%s]+") do
+		parts[#parts + 1] = part
+	end
+	if #parts == 1 then
+		return parse_number(parts[1]) ~= nil
+	elseif #parts == 2 or #parts == 3 or #parts == 4 then
+		for _, part in ipairs(parts) do
+			if not parse_number(part) then
+				return false
+			end
+		end
+		return true
+	end
+	return false
 end
 
 -- Collect adjustable uniforms from pack.conf. Values may be overridden by
@@ -344,6 +396,11 @@ local function get_formspec(tabview, name, tabdata)
 						y + 0.05, CW - 5.5, i, core.formspec_escape(p.value))
 			end
 		end
+		if param_error then
+			out[#out + 1] = ("label[0.15,%f;%s]"):format(CH - 1.75,
+					core.colorize(C.danger,
+							fitted_escaped(param_error, CW - 0.3)))
+		end
 		out[#out + 1] = ("button[0.15,%f;2.0,0.6;shaderparams_apply;%s]"):format(
 				CH - 1.45, fgettext("Apply"))
 		out[#out + 1] = ("button[2.3,%f;2.0,0.6;shaderparams_reset;%s]"):format(
@@ -444,17 +501,20 @@ local function main_button_handler(this, fields, name, tabdata)
 
 	if fields.shaderpacks_params then
 		editing_params = true
+		param_error = nil
 		return true
 	end
 
 	if fields.shaderpacks_back then
 		editing_params = false
+		param_error = nil
 		return true
 	end
 
 	if fields.shaderpacks_disable then
 		core.settings:set("shader_pack", "")
 		editing_params = false
+		param_error = nil
 		rescan()
 		return true
 	end
@@ -469,6 +529,7 @@ local function main_button_handler(this, fields, name, tabdata)
 	end
 
 	if fields.shaderparams_apply and active_pack then
+		local invalid = {}
 		for i, p in ipairs(active_pack.params) do
 			local field_name = "param_" .. i
 			local value
@@ -494,12 +555,20 @@ local function main_button_handler(this, fields, name, tabdata)
 				end
 			end
 			if value ~= nil then
-				if value ~= "" then
+				if not valid_param_value(p.kind, value) then
+					invalid[#invalid + 1] = p.name
+				elseif value ~= "" then
 					core.settings:set(p.setting_key, value)
 				else
 					core.settings:remove(p.setting_key)
 				end
 			end
+		end
+		if #invalid > 0 then
+			param_error = fgettext("Invalid values were not saved: $1",
+					table.concat(invalid, ", "))
+		else
+			param_error = nil
 		end
 		core.settings:write()
 		rescan()
@@ -510,6 +579,7 @@ local function main_button_handler(this, fields, name, tabdata)
 		for _, p in ipairs(active_pack.params) do
 			core.settings:remove(p.setting_key)
 		end
+		param_error = nil
 		core.settings:write()
 		rescan()
 		return true
@@ -519,6 +589,7 @@ local function main_button_handler(this, fields, name, tabdata)
 		if fields["shaderpack_card_" .. i] then
 			core.settings:set("shader_pack", pack.name)
 			editing_params = false
+			param_error = nil
 			rescan()
 			return true
 		end
