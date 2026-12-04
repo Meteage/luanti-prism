@@ -1116,6 +1116,11 @@ ShaderPack *getPreloaded()
 	return g_preloaded_pack.get();
 }
 
+bool wantsGbuffer()
+{
+	return g_preloaded_pack && g_preloaded_pack->wantsGbuffer();
+}
+
 const ShaderPackReport &getLastReport()
 {
 	return g_last_report;
@@ -2584,6 +2589,20 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 			} else if (input == "depth") {
 				pass.inputs.push_back(Pass::Input::DEPTH);
 				pass.input_buffers.emplace_back();
+			} else if (input == "normal" || input == "light" ||
+					input == "material") {
+				// Scene G-buffer inputs. Requesting any of them turns on the
+				// MRT scene target and `ENABLE_GBUFFER` for the material
+				// shaders; the buffers are not allocated otherwise.
+				if (input == "normal") {
+					pass.inputs.push_back(Pass::Input::NORMAL);
+				} else if (input == "light") {
+					pass.inputs.push_back(Pass::Input::LIGHT);
+				} else {
+					pass.inputs.push_back(Pass::Input::MATERIAL);
+				}
+				pass.input_buffers.emplace_back();
+				m_wants_gbuffer = true;
 			} else if (str_starts_with(input, "buffer.") ||
 					str_starts_with(input, "history.")) {
 				// `buffer.<name>` reads the current slot of a normal buffer
@@ -2606,8 +2625,8 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 				pass.input_buffers.push_back(buffer_name);
 			} else {
 				addError("pass \"" + pass_name + "\" has unknown input \"" +
-						input + "\" (expected scene, original, depth or "
-						"buffer.<name>)");
+						input + "\" (expected scene, original, depth, normal, "
+						"light, material or buffer.<name>)");
 				return false;
 			}
 		}
@@ -3052,6 +3071,12 @@ RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 
 	const video::ECOLOR_FORMAT color_format = selectColorFormat(driver);
 
+	// G-buffer inputs are only meaningful when the caller allocated the MRT
+	// scene target. Recompute the same driver conditions as
+	// addPostProcessing()/addShaderPackOnly() so the two can never disagree.
+	const bool gbuffer_enabled = m_wants_gbuffer &&
+			driver->queryFeature(video::EVDF_MULTIPLE_RENDER_TARGETS);
+
 	// The input texture is written by the built-in second_stage step.
 	buffer->setTexture(input_texture, scale, "shaderpack_input", color_format);
 
@@ -3114,6 +3139,7 @@ RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 	RenderStep *last_step = nullptr;
 	std::map<std::string, bool> history_written;
 	bool last_pass_named_output = false;
+	bool warned_gbuffer_fallback = false;
 
 	for (size_t i = 0; i < m_passes.size(); ++i) {
 		const Pass &pass = m_passes[i];
@@ -3138,6 +3164,34 @@ RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 				texture_map.push_back(TEXTURE_DEPTH);
 				input_buffers.push_back(nullptr);
 				break;
+			case Pass::Input::NORMAL:
+			case Pass::Input::LIGHT:
+			case Pass::Input::MATERIAL: {
+				if (gbuffer_enabled) {
+					u8 slot = TEXTURE_GBUFFER_NORMAL;
+					if (pass.inputs[k] == Pass::Input::LIGHT)
+						slot = TEXTURE_GBUFFER_LIGHT;
+					else if (pass.inputs[k] == Pass::Input::MATERIAL)
+						slot = TEXTURE_GBUFFER_MATERIAL;
+					texture_map.push_back(slot);
+				} else {
+					// The pack asked for the G-buffer but it is unavailable
+					// (no MRT, OpenGL3/GLSL 1.5, or no 3D target was built).
+					// Degrade to the current scene color instead of sampling
+					// an unallocated texture slot.
+					if (!warned_gbuffer_fallback) {
+						warned_gbuffer_fallback = true;
+						warningstream << "Shader pack \"" << m_name
+							<< "\": G-buffer inputs are unavailable on this "
+							<< "driver or rendering path; pass \""
+							<< pass.name << "\" reads the scene color instead"
+							<< std::endl;
+					}
+					texture_map.push_back(current);
+				}
+				input_buffers.push_back(nullptr);
+				break;
+			}
 			case Pass::Input::BUFFER: {
 				const std::string &name = pass.input_buffers[k];
 				auto buffer_it = m_buffers.find(name);
@@ -3195,6 +3249,14 @@ RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 		// and wrap modes.
 		for (size_t k = 0; k < pass.inputs.size(); ++k) {
 			if (pass.inputs[k] == Pass::Input::DEPTH) {
+				step->setBilinearFilter(k, false);
+				step->setTextureWrap(k, false);
+			} else if (pass.inputs[k] == Pass::Input::NORMAL ||
+					pass.inputs[k] == Pass::Input::LIGHT ||
+					pass.inputs[k] == Pass::Input::MATERIAL) {
+				// G-buffer values are exact data (normal direction, light
+				// level, material id); interpolating them would corrupt the
+				// encoded values. Always sample them with nearest filtering.
 				step->setBilinearFilter(k, false);
 				step->setTextureWrap(k, false);
 			} else if (input_buffers[k]) {

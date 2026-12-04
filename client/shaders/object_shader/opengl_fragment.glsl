@@ -466,5 +466,24 @@ void main(void)
 	col = mix(fogColor * pow(fogColor / fogColorMax, vec4(2.0 * clarity)), col, clarity);
 	col = vec4(col.rgb, base.a);
 
+#ifdef ENABLE_GBUFFER
+	// Scene G-buffer (Phase 2). `normal` is the view-space interpolated
+	// normal encoded to [0,1]; `light` is the day light level; `material`
+	// stores the material type in R. Attachment 0 stays the regular color.
+	#ifdef SHADER_GLSL3
+		gl_FragColor = col;
+		outFragData1 = vec4(normalize(vNormal) * 0.5 + 0.5, 1.0);
+		outFragData2 = vec4(clamp(dayLight, 0.0, 1.0), 1.0);
+		outFragData3 = vec4(float(MATERIAL_TYPE) / 255.0, 0.0, 0.0, 1.0);
+	#else
+		// gl_FragColor and gl_FragData cannot be mixed on all drivers, so
+		// write attachment 0 through gl_FragData as well.
+		gl_FragData[0] = col;
+		gl_FragData[1] = vec4(normalize(vNormal) * 0.5 + 0.5, 1.0);
+		gl_FragData[2] = vec4(clamp(dayLight, 0.0, 1.0), 1.0);
+		gl_FragData[3] = vec4(float(MATERIAL_TYPE) / 255.0, 0.0, 0.0, 1.0);
+	#endif
+#else
 	gl_FragColor = col;
+#endif
 }

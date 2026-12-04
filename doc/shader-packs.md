@@ -278,8 +278,9 @@ and only log a deprecation warning once per pack; they are not rejected.
 Version 2 builds on the same pipeline: a full-screen pass list in `passes`, the
 existing ping-pong textures, and the existing material hooks and replacements.
 It adds named buffers, pass render controls, stage ordering inside the pack
-chain and pack-local textures. Multiple render targets and the scene G-buffer
-are still later work; the tables below mark what is usable today.
+chain, pack-local textures and a scene G-buffer (`normal` / `light` /
+`material`). Multiple render targets for pack *outputs* are still later work;
+the tables below mark what is usable today.
 
 ### Version key
 
@@ -295,7 +296,7 @@ are still later work; the tables below mark what is usable today.
 | `pass.<name>.vertex` | GLSL file | Implemented. |
 | `pass.<name>.fragment` | GLSL file | Implemented. |
 | `pass.<name>.scale` | number, `0.25` to `1.0` | Implemented. |
-| `pass.<name>.inputs` | comma-separated inputs | Implemented for `scene`, `original`, `depth`, `buffer.<name>` and `history.<name>`. |
+| `pass.<name>.inputs` | comma-separated inputs | Implemented for `scene`, `original`, `depth`, `normal`, `light`, `material`, `buffer.<name>` and `history.<name>`. |
 | `pass.<name>.stage` | `prepare`, `begin`, `deferred`, `composite`, `final`, `end` | Implemented as ordering inside the pack chain. All stages still run after `second_stage`; pre-3D prepare/begin needs the Phase 2 stage graph. |
 | `pass.<name>.clear` | `true` / `false` | Implemented. |
 | `pass.<name>.blend` | `off`, `alpha`, `add` | Implemented. |
@@ -310,10 +311,29 @@ If `passes` is omitted, pass names are collected from the
 `pass.<name>.vertex` / `pass.<name>.fragment` keys and run in alphabetical
 order, because the config file has no ordering information.
 
-`normal` and `shadow` inputs are reserved for Phase 2. They are not bound yet.
 Besides the built-in inputs, `buffer.<name>` reads a named buffer and
 `history.<name>` explicitly reads its previous-frame slot. Passes without a
 `pass.<name>.output` use the existing ping-pong textures.
+
+### Scene G-buffer inputs
+
+`pass.<name>.inputs = normal` (or `light` / `material`) makes the engine render
+the 3D scene into extra MRT attachments. They are allocated only when at least
+one pass requests them; packs that do not use them pay no extra cost.
+
+- `normal`: view-space interpolated normal encoded as `normal * 0.5 + 0.5`
+  in RGB, A = 1. Sampled with nearest filtering.
+- `light`: `dayLight` clamped to `[0, 1]` in RGB, A = 1.
+- `material`: `MATERIAL_TYPE / 255.0` in R, other channels 0, A = 1.
+
+The G-buffer requires the driver to advertise multiple render targets and a
+compatibility-profile GLSL path (`gl_FragData`). On unsupported drivers the
+engine logs a warning and the pass reads the scene color instead. MSAA/SSAA are
+disabled for a pack that uses the G-buffer in this phase; FXAA and the other
+post-processing steps still work. The G-buffer carries no shadow term and no
+G-buffer output for sky/cloud/particle shaders, so composite effects should use
+depth to reject the sky and sample the shadow texture when they need shadows.
+`shadow` is reserved for the later shadow-input task.
 
 ### Buffer and texture keys
 
@@ -323,7 +343,8 @@ control their target and sampling. A pass writes one with
 inputs read the previous slot, outputs write the current slot, and both are
 swapped at the end of the frame. Reading a history buffer that was never
 written is undefined; fade it in instead of relying on initial contents.
-Multiple render targets and the scene G-buffer are not implemented yet.
+Multiple render targets for pack *outputs* are not implemented yet; the scene
+G-buffer above is.
 
 | Key | Value |
 |---|---|
@@ -341,8 +362,8 @@ Multiple render targets and the scene G-buffer are not implemented yet.
 path safety rules as `#include`, loaded through the video driver when the
 pipeline is built, and kept for the lifetime of the pack. A missing or
 unreadable image logs a warning and that texture is skipped; the rest of the
-pack keeps working. Named buffers are supported now; do not rely on MRT or
-G-buffer contents yet.
+pack keeps working. Named buffers and the scene G-buffer are supported now;
+pack-pass MRT outputs are still Phase 2.
 
 ### Pack textures and LUTs
 
@@ -860,9 +881,12 @@ void main(void)
   version 2 key. A version 1 key that is still read only logs a deprecation
   warning once; it is not an error.
 - `stage`, `clear`, `blend`, `depth_test`, `depth_write`, `cull`, `output`,
-  named `buffer.*` targets and `pass.textures` / `texture.*` are implemented.
-  Multiple outputs (MRT) and the scene G-buffer are Phase 2. All stages still
-  run after `second_stage`; pre-3D `prepare`/`begin` is Phase 2.
+  named `buffer.*` targets, `pass.textures` / `texture.*` and the scene
+  G-buffer (`normal` / `light` / `material`) are implemented. Multiple outputs
+  for pack passes (MRT) are still Phase 2. All stages still run after
+  `second_stage`; pre-3D `prepare`/`begin` is Phase 2. A G-buffer pack disables
+  MSAA/SSAA for that pack and needs a driver with MRT plus a compatibility
+  profile (otherwise the inputs fall back to the scene color with a warning).
 - A pack texture that does not appear is usually missing from the pack, has an
   invalid relative path, or is not declared. Check the warning in the log and
   the sampler name (`u_texture_<name>` or `texture_<name>`). A pass can use at

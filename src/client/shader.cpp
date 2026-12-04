@@ -252,6 +252,19 @@ public:
 
 		if (g_settings->getBool("enable_volumetric_lighting"))
 			constants["VOLUMETRIC_LIGHT"] = 1;
+
+		// Scene G-buffer outputs (Phase 2). Only the built-in material
+		// shaders write them, and only when the active pack samples
+		// normal/light/material and the driver supports MRT. The GLSL 1.5
+		// path uses the compatibility-profile gl_FragData built-ins, which
+		// the OpenGL3 driver accepts when the context is a compatibility
+		// profile; the pipeline logs a warning if MRT is unavailable.
+		if (name == "nodes_shader" || name == "object_shader") {
+			auto *driver = RenderingEngine::get_video_driver();
+			if (shaderpack::wantsGbuffer() && driver &&
+					driver->queryFeature(video::EVDF_MULTIPLE_RENDER_TARGETS))
+				constants["ENABLE_GBUFFER"] = 1;
+		}
 	}
 };
 
@@ -712,7 +725,10 @@ void ShaderSource::generateShader(ShaderInfo &shaderinfo)
 		}
 		if (use_glsl3) {
 			shaders_header << "#define ATTRIBUTE_(n) layout(location = n) in\n"
-				"#define texture2D texture\n";
+				"#define texture2D texture\n"
+				// Lets fragment shaders choose `outFragDataN` over
+				// `gl_FragData[N]` for the scene G-buffer.
+				"#define SHADER_GLSL3 1\n";
 		} else {
 			shaders_header << "#define ATTRIBUTE_(n) attribute\n";
 		}
@@ -755,7 +771,17 @@ void ShaderSource::generateShader(ShaderInfo &shaderinfo)
 		if (use_glsl3) {
 			fragment_header += "#define VARYING_ in\n"
 				"#define gl_FragColor outFragColor\n"
-				"layout(location = 0) out vec4 outFragColor;\n";
+				"layout(location = 0) out vec4 outFragColor;\n"
+				// Phase 2 scene G-buffer attachments. Only declared when the
+				// active pack samples normal/light/material; legacy GLSL 1.2
+				// uses gl_FragData[1..3] instead, and GLSL 1.5 (EDT_OPENGL3)
+				// never enables ENABLE_GBUFFER because MRT is unsupported
+				// there (the pipeline logs a warning and falls back).
+				"#ifdef ENABLE_GBUFFER\n"
+				"layout(location = 1) out vec4 outFragData1;\n"
+				"layout(location = 2) out vec4 outFragData2;\n"
+				"layout(location = 3) out vec4 outFragData3;\n"
+				"#endif\n";
 		} else if (use_glsl15) {
 			fragment_header += "#define VARYING_ in\n";
 		} else {

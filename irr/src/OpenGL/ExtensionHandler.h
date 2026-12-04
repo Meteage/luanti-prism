@@ -64,12 +64,17 @@ public:
 		case EVDF_ARB_VERTEX_PROGRAM_1:
 		case EVDF_ARB_FRAGMENT_PROGRAM_1:
 		case EVDF_GEOMETRY_SHADER:
-		case EVDF_MULTIPLE_RENDER_TARGETS:
 		case EVDF_MRT_BLEND:
 		case EVDF_MRT_COLOR_MASK:
 		case EVDF_MRT_BLEND_FUNC:
 		case EVDF_OCCLUSION_QUERY:
 			return false;
+		// Core GL 3.0 has glDrawBuffers and multiple color attachments.
+		// Per-attachment blend/color-mask state (MRT_BLEND*) remains
+		// unsupported above; this only advertises the basic MRT capability
+		// used by the shader-pack G-buffer.
+		case EVDF_MULTIPLE_RENDER_TARGETS:
+			return true;
 		case EVDF_STENCIL_BUFFER:
 			return StencilBuffer;
 		case EVDF_TEXTURE_MULTISAMPLE:

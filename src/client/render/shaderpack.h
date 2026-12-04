@@ -25,6 +25,16 @@ constexpr u8 TEXTURE_SCENE = 29;
 constexpr u8 TEXTURE_PING_A = 30;
 constexpr u8 TEXTURE_PING_B = 31;
 
+// Scene G-buffer attachment slots (Phase 2). They are allocated only when the
+// pack requests one of the `normal`, `light` or `material` pass inputs. The 3D
+// scene target renders into these attachments and pack passes sample them.
+//
+// Keeping them at 32..34 leaves the built-in post-processing range (0..23),
+// the scene/ping-pong slots (29..31) and the named buffer range (40+) intact.
+constexpr u8 TEXTURE_GBUFFER_NORMAL = 32;
+constexpr u8 TEXTURE_GBUFFER_LIGHT = 33;
+constexpr u8 TEXTURE_GBUFFER_MATERIAL = 34;
+
 // Depth texture of the scene, matches addPostProcessing() and the pack-only
 // pipeline.
 constexpr u8 TEXTURE_DEPTH = 1;
@@ -58,6 +68,15 @@ static_assert(TEXTURE_HISTORY_BASE > TEXTURE_BUFFER_BASE &&
 		TEXTURE_HISTORY_BASE + MAX_NAMED_BUFFERS - 1 <= 255,
 		"history buffer slots must fit in a texture index and follow the "
 		"current slots");
+static_assert(TEXTURE_GBUFFER_NORMAL > 23 &&
+		TEXTURE_GBUFFER_NORMAL != TEXTURE_SCENE &&
+		TEXTURE_GBUFFER_NORMAL != TEXTURE_PING_A &&
+		TEXTURE_GBUFFER_NORMAL != TEXTURE_PING_B &&
+		TEXTURE_GBUFFER_LIGHT == TEXTURE_GBUFFER_NORMAL + 1 &&
+		TEXTURE_GBUFFER_MATERIAL == TEXTURE_GBUFFER_LIGHT + 1 &&
+		TEXTURE_GBUFFER_MATERIAL < TEXTURE_BUFFER_BASE,
+		"G-buffer slots must be contiguous and must not overlap the built-in, "
+		"scene, ping-pong or named buffer slots");
 
 // Slot of the current (write) texture of the buffer at the given index.
 constexpr u8 getBufferSlot(size_t index)
@@ -279,6 +298,12 @@ public:
 	/// Declared `format_version` (1 if the key is absent).
 	int getFormatVersion() const { return m_format_version; }
 
+	/// Whether the pack samples the scene G-buffer through the `normal`,
+	/// `light` or `material` pass inputs. Only then are the extra render
+	/// targets allocated and `ENABLE_GBUFFER` defined for the material
+	/// shaders.
+	bool wantsGbuffer() const { return m_wants_gbuffer; }
+
 	/// Whether the pack contains any post-processing passes. A material-only
 	/// pack returns false even though it is valid and may have modified the
 	/// nodes and/or object shader.
@@ -345,8 +370,9 @@ private:
 	{
 		// SCENE is the previous pass output (or the built-in final image for
 		// the first pass); ORIGINAL is always the built-in final image;
-		// BUFFER refers to the name stored in input_buffers at the same index.
-		enum class Input { SCENE, ORIGINAL, DEPTH, BUFFER };
+		// NORMAL/LIGHT/MATERIAL sample the scene G-buffer attachments; BUFFER
+		// refers to the name stored in input_buffers at the same index.
+		enum class Input { SCENE, ORIGINAL, DEPTH, NORMAL, LIGHT, MATERIAL, BUFFER };
 
 		// Stage order is applied inside the pack chain. All stages still run
 		// after the built-in second_stage; pre-3D prepare/begin semantics need
@@ -461,6 +487,9 @@ private:
 	bool m_active = true;
 	int m_format_version = 1;
 	bool m_v1_keys_warned = false;
+	// Set while parsing `pass.<name>.inputs` when any pass samples the scene
+	// G-buffer (`normal`, `light` or `material`).
+	bool m_wants_gbuffer = false;
 	std::vector<Pass> m_passes;
 	// Parsed v2 declarations. Buffers are allocated by appendPasses(); pack
 	// textures are loaded on first use while building the pipeline.
@@ -501,6 +530,15 @@ void preload(Client *client);
 
 /// The pack loaded by preload(), or nullptr if none is active.
 ShaderPack *getPreloaded();
+
+/**
+ * Whether the preloaded pack samples the scene G-buffer.
+ *
+ * Returns false when no pack is loaded or the pack only uses scene/original/
+ * depth/buffer inputs, so the G-buffer targets stay unallocated and the
+ * material shaders keep `ENABLE_GBUFFER` undefined.
+ */
+bool wantsGbuffer();
 
 /**
  * Structured report of the most recent ShaderPack::load() call.

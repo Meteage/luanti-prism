@@ -14,6 +14,47 @@
 
 #include <algorithm>
 
+namespace
+{
+
+// The `normal` attachment stores the encoded view-space normal. Prefer a
+// float render target when the driver can render to one so the encoding is
+// not limited to a normalized 8-bit format; fall back to RGBA8 otherwise.
+video::ECOLOR_FORMAT selectGbufferNormalFormat(video::IVideoDriver *driver)
+{
+	if (driver->queryTextureFormat(video::ECF_A16B16G16R16F) &&
+			driver->queryFeature(video::EVDF_RENDER_TO_FLOAT_TEXTURE))
+		return video::ECF_A16B16G16R16F;
+	return video::ECF_A8R8G8B8;
+}
+
+// `light` and `material` hold low precision data (a light level and a
+// material id), so RGBA8 is enough and much cheaper than a float target.
+video::ECOLOR_FORMAT selectGbufferAuxFormat(video::IVideoDriver *driver,
+		video::ECOLOR_FORMAT fallback)
+{
+	if (driver->queryTextureFormat(video::ECF_A8R8G8B8))
+		return video::ECF_A8R8G8B8;
+	return fallback;
+}
+
+// Returns a human readable reason when the active pack wants the scene
+// G-buffer but the current driver/rendering path cannot provide it, or nullptr
+// when the G-buffer can be used (or is not requested at all).
+const char *gbufferUnsupportedReason(video::IVideoDriver *driver)
+{
+	if (!shaderpack::wantsGbuffer())
+		return nullptr;
+	// GLSL 1.5 has no fragment output locations, but the compatibility
+	// profile still exposes gl_FragData for the material shaders. Only
+	// require MRT here; the shader header uses gl_FragData on this path.
+	if (!driver->queryFeature(video::EVDF_MULTIPLE_RENDER_TARGETS))
+		return "the video driver does not support multiple render targets";
+	return nullptr;
+}
+
+} // namespace
+
 PostProcessingStep::PostProcessingStep(u32 _shader_id, const std::vector<u8> &_texture_map) :
 	shader_id(_shader_id), texture_map(_texture_map)
 {
@@ -199,6 +240,22 @@ RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep
 	video::ECOLOR_FORMAT color_format = selectColorFormat(driver);
 	video::ECOLOR_FORMAT depth_format = selectDepthFormat(driver);
 
+	// The pack was preloaded by Game before scene objects were created, so no
+	// shader rebuild happens after they cache material IDs.
+	auto *shader_pack = shaderpack::getPreloaded();
+
+	// G-buffer is opt-in: allocate the extra targets only when a pass samples
+	// normal/light/material and the driver can provide MRT with a GLSL
+	// version that has fragment output declarations.
+	const char *gbuffer_reason = gbufferUnsupportedReason(driver);
+	if (gbuffer_reason) {
+		warningstream << "Shader pack \"" << shader_pack->getName() << "\": "
+				<< gbuffer_reason << "; using the scene color instead"
+				<< std::endl;
+	}
+	const bool gbuffer_enabled = shader_pack && shaderpack::wantsGbuffer() &&
+			!gbuffer_reason;
+
 	verbosestream << "addPostProcessing(): color = "
 		<< video::ColorFormatName(color_format) << ", depth = "
 		<< video::ColorFormatName(depth_format) << std::endl;
@@ -251,14 +308,28 @@ RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep
 	// since that's what we use and what Irrlicht allows us to use.
 
 	const bool msaa_available = driver->queryFeature(video::EVDF_TEXTURE_MULTISAMPLE);
-	const bool enable_msaa = antialiasing == "fsaa" && msaa_available;
+	bool enable_msaa = antialiasing == "fsaa" && msaa_available;
 	if (antialiasing == "fsaa" && !msaa_available) {
 		warningstream << "Ignoring configured FSAA since it's not supported in "
 			"combination with post-processing by the current video driver." << std::endl;
 	}
 
-	const bool enable_ssaa = antialiasing == "ssaa";
+	bool enable_ssaa = antialiasing == "ssaa";
 	const bool enable_fxaa = g_settings->getBool("fxaa");
+
+	// The MSAA resolve step only covers the color+depth attachments. Combining
+	// it with the G-buffer would leave the normal/light/material attachments
+	// unresolved (or force an expensive multi-attachment resolve), so for
+	// Phase 2A the G-buffer path takes precedence and MSAA/SSAA are disabled
+	// for this pack. A clear warning is better than silently corrupting the
+	// G-buffer data.
+	if (gbuffer_enabled && (enable_msaa || enable_ssaa)) {
+		warningstream << "Shader pack \"" << shader_pack->getName()
+			<< "\": the G-buffer requires the full-resolution MRT target; "
+			<< "disabling MSAA/SSAA for this pack" << std::endl;
+		enable_msaa = false;
+		enable_ssaa = false;
+	}
 
 	verbosestream << "addPostProcessing(): AA = "
 		<< (enable_msaa ? "msaa" : enable_ssaa ? "ssaa" : "none")
@@ -280,12 +351,31 @@ RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep
 	buffer->setTexture(TEXTURE_EXPOSURE_2, core::dimension2du(1,1), "exposure_2", color_format, /*clear:*/ true);
 	buffer->setTexture(TEXTURE_DEPTH, scale, "3d_depthmap", depth_format);
 
+	// Scene G-buffer attachments, allocated only when the pack samples them.
+	if (gbuffer_enabled) {
+		buffer->setTexture(shaderpack::TEXTURE_GBUFFER_NORMAL, scale,
+				"shaderpack_gbuffer_normal", selectGbufferNormalFormat(driver));
+		buffer->setTexture(shaderpack::TEXTURE_GBUFFER_LIGHT, scale,
+				"shaderpack_gbuffer_light",
+				selectGbufferAuxFormat(driver, color_format));
+		buffer->setTexture(shaderpack::TEXTURE_GBUFFER_MATERIAL, scale,
+				"shaderpack_gbuffer_material",
+				selectGbufferAuxFormat(driver, color_format));
+	}
+
 	// attach buffer to the previous step
 	if (enable_msaa) {
 		TextureBufferOutput *msaa = pipeline->createOwned<TextureBufferOutput>(buffer, std::vector<u8> { TEXTURE_MSAA_COLOR }, TEXTURE_MSAA_DEPTH);
 		previousStep->setRenderTarget(msaa);
 		TextureBufferOutput *normal = pipeline->createOwned<TextureBufferOutput>(buffer, std::vector<u8> { TEXTURE_COLOR }, TEXTURE_DEPTH);
 		pipeline->addStep<ResolveMSAAStep>(msaa, normal);
+	} else if (gbuffer_enabled) {
+		previousStep->setRenderTarget(pipeline->createOwned<TextureBufferOutput>(
+				buffer, std::vector<u8> { TEXTURE_COLOR,
+					shaderpack::TEXTURE_GBUFFER_NORMAL,
+					shaderpack::TEXTURE_GBUFFER_LIGHT,
+					shaderpack::TEXTURE_GBUFFER_MATERIAL },
+				TEXTURE_DEPTH));
 	} else {
 		previousStep->setRenderTarget(pipeline->createOwned<TextureBufferOutput>(buffer, std::vector<u8> { TEXTURE_COLOR }, TEXTURE_DEPTH));
 	}
@@ -422,10 +512,6 @@ RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep
 		effect->setRenderTarget(pipeline->createOwned<TextureBufferOutput>(buffer, TEXTURE_FXAA));
 	}
 
-	// The pack was preloaded by Game before scene objects were created, so no
-	// shader rebuild happens after they cache material IDs.
-	auto *shader_pack = shaderpack::getPreloaded();
-
 	// final merge
 	shader_id = client->getShaderSource()->getShaderRaw("second_stage");
 	PostProcessingStep *effect = pipeline->createOwned<PostProcessingStep>(shader_id, std::vector<u8> { final_stage_source, TEXTURE_SCALE_UP, TEXTURE_EXPOSURE_2 });
@@ -499,6 +585,16 @@ RenderStep *addShaderPackOnly(RenderPipeline *pipeline, RenderStep *previousStep
 	if (!driver)
 		return previousStep;
 
+	// G-buffer is opt-in and needs MRT; fall back to the plain color target
+	// with a warning when the driver cannot provide it.
+	const char *gbuffer_reason = gbufferUnsupportedReason(driver);
+	if (gbuffer_reason) {
+		warningstream << "Shader pack \"" << shader_pack->getName() << "\": "
+				<< gbuffer_reason << "; using the scene color instead"
+				<< std::endl;
+	}
+	const bool gbuffer_enabled = shaderpack::wantsGbuffer() && !gbuffer_reason;
+
 	const video::ECOLOR_FORMAT color_format = selectColorFormat(driver);
 	const video::ECOLOR_FORMAT depth_format = selectDepthFormat(driver);
 
@@ -506,9 +602,26 @@ RenderStep *addShaderPackOnly(RenderPipeline *pipeline, RenderStep *previousStep
 	buffer->setTexture(shaderpack::TEXTURE_SCENE, scale, "shaderpack_scene", color_format);
 	buffer->setTexture(shaderpack::TEXTURE_DEPTH, scale, "shaderpack_depth", depth_format);
 
-	previousStep->setRenderTarget(pipeline->createOwned<TextureBufferOutput>(
-			buffer, std::vector<u8> { shaderpack::TEXTURE_SCENE },
-			shaderpack::TEXTURE_DEPTH));
+	if (gbuffer_enabled) {
+		buffer->setTexture(shaderpack::TEXTURE_GBUFFER_NORMAL, scale,
+				"shaderpack_gbuffer_normal", selectGbufferNormalFormat(driver));
+		buffer->setTexture(shaderpack::TEXTURE_GBUFFER_LIGHT, scale,
+				"shaderpack_gbuffer_light",
+				selectGbufferAuxFormat(driver, color_format));
+		buffer->setTexture(shaderpack::TEXTURE_GBUFFER_MATERIAL, scale,
+				"shaderpack_gbuffer_material",
+				selectGbufferAuxFormat(driver, color_format));
+		previousStep->setRenderTarget(pipeline->createOwned<TextureBufferOutput>(
+				buffer, std::vector<u8> { shaderpack::TEXTURE_SCENE,
+					shaderpack::TEXTURE_GBUFFER_NORMAL,
+					shaderpack::TEXTURE_GBUFFER_LIGHT,
+					shaderpack::TEXTURE_GBUFFER_MATERIAL },
+				shaderpack::TEXTURE_DEPTH));
+	} else {
+		previousStep->setRenderTarget(pipeline->createOwned<TextureBufferOutput>(
+				buffer, std::vector<u8> { shaderpack::TEXTURE_SCENE },
+				shaderpack::TEXTURE_DEPTH));
+	}
 
 	RenderStep *last_step = shader_pack->appendPasses(pipeline, buffer,
 			shaderpack::TEXTURE_SCENE, scale, client, pipeline->getOutput());
