@@ -12,10 +12,14 @@
 #include "shaderpack.h"
 #include <ISceneManager.h>
 
+#include <algorithm>
+
 PostProcessingStep::PostProcessingStep(u32 _shader_id, const std::vector<u8> &_texture_map) :
 	shader_id(_shader_id), texture_map(_texture_map)
 {
 	assert(texture_map.size() <= video::MATERIAL_MAX_TEXTURES);
+	layer_linear.assign(texture_map.size(), false);
+	layer_repeat.assign(texture_map.size(), false);
 	configureMaterial();
 }
 
@@ -24,12 +28,25 @@ void PostProcessingStep::configureMaterial()
 	material.UseMipMaps = false;
 	material.ZBuffer = video::ECFN_LESSEQUAL;
 	material.ZWriteEnable = video::EZW_ON;
-	for (u32 k = 0; k < texture_map.size(); ++k) {
+
+	// Filter and wrap are stored per texture unit so that adding an extra pack
+	// texture later does not reset the settings of the input layers.
+	const size_t layers = std::max<size_t>(texture_map.size(),
+			layer_linear.size());
+	assert(layers <= video::MATERIAL_MAX_TEXTURES);
+	for (size_t k = 0; k < layers; ++k) {
+		const bool linear = k < layer_linear.size() && layer_linear[k];
+		const bool repeat = k < layer_repeat.size() && layer_repeat[k];
+		const auto wrap = repeat ? video::ETC_REPEAT :
+				video::ETC_CLAMP_TO_EDGE;
 		material.TextureLayers[k].AnisotropicFilter = 0;
-		material.TextureLayers[k].MinFilter = video::ETMINF_NEAREST_MIPMAP_NEAREST;
-		material.TextureLayers[k].MagFilter = video::ETMAGF_NEAREST;
-		material.TextureLayers[k].TextureWrapU = video::ETC_CLAMP_TO_EDGE;
-		material.TextureLayers[k].TextureWrapV = video::ETC_CLAMP_TO_EDGE;
+		material.TextureLayers[k].MinFilter = linear ?
+				video::ETMINF_LINEAR_MIPMAP_NEAREST :
+				video::ETMINF_NEAREST_MIPMAP_NEAREST;
+		material.TextureLayers[k].MagFilter = linear ?
+				video::ETMAGF_LINEAR : video::ETMAGF_NEAREST;
+		material.TextureLayers[k].TextureWrapU = wrap;
+		material.TextureLayers[k].TextureWrapV = wrap;
 	}
 }
 
@@ -60,6 +77,15 @@ void PostProcessingStep::run(PipelineContext &context)
 	for (u32 i = 0; i < texture_map.size(); i++)
 		material.TextureLayers[i].Texture = source->getTexture(texture_map[i]);
 
+	// Extra pack textures are bound after the inputs. The layer was configured
+	// by setExtraTexture(); refresh the pointer here so a driver texture reload
+	// is picked up automatically.
+	const size_t extra_base = texture_map.size();
+	for (size_t i = 0; i < extra_textures.size() &&
+			extra_base + i < video::MATERIAL_MAX_TEXTURES; ++i) {
+		material.TextureLayers[extra_base + i].Texture = extra_textures[i];
+	}
+
 	static const video::SColor color = video::SColor(0, 0, 0, 255);
 	static const video::S3DVertex vertices[4] = {
 			video::S3DVertex(1.0, -1.0, 0.0, 0.0, 0.0, -1.0,
@@ -79,6 +105,11 @@ void PostProcessingStep::run(PipelineContext &context)
 void PostProcessingStep::setBilinearFilter(u8 index, bool value)
 {
 	assert(index < video::MATERIAL_MAX_TEXTURES);
+	if (index >= layer_linear.size()) {
+		layer_linear.resize(index + 1, false);
+		layer_repeat.resize(index + 1, false);
+	}
+	layer_linear[index] = value;
 	material.TextureLayers[index].MinFilter = value ? video::ETMINF_LINEAR_MIPMAP_NEAREST : video::ETMINF_NEAREST_MIPMAP_NEAREST;
 	material.TextureLayers[index].MagFilter = value ? video::ETMAGF_LINEAR : video::ETMAGF_NEAREST;
 }
@@ -86,9 +117,44 @@ void PostProcessingStep::setBilinearFilter(u8 index, bool value)
 void PostProcessingStep::setTextureWrap(u8 index, bool repeat)
 {
 	assert(index < video::MATERIAL_MAX_TEXTURES);
+	if (index >= layer_repeat.size()) {
+		layer_linear.resize(index + 1, false);
+		layer_repeat.resize(index + 1, false);
+	}
+	layer_repeat[index] = repeat;
 	const auto wrap = repeat ? video::ETC_REPEAT : video::ETC_CLAMP_TO_EDGE;
 	material.TextureLayers[index].TextureWrapU = wrap;
 	material.TextureLayers[index].TextureWrapV = wrap;
+}
+
+void PostProcessingStep::setExtraTexture(u8 index, video::ITexture *texture,
+		bool linear, bool repeat)
+{
+	const size_t unit = texture_map.size() + index;
+	if (unit >= video::MATERIAL_MAX_TEXTURES) {
+		warningstream << "Shader pack pass uses " << unit + 1
+				<< " texture units, but only "
+				<< video::MATERIAL_MAX_TEXTURES
+				<< " are supported; ignoring extra texture " << index
+				<< std::endl;
+		return;
+	}
+
+	if (index >= extra_textures.size())
+		extra_textures.resize(index + 1, nullptr);
+	extra_textures[index] = texture;
+
+	if (unit >= layer_linear.size()) {
+		layer_linear.resize(unit + 1, false);
+		layer_repeat.resize(unit + 1, false);
+	}
+	layer_linear[unit] = linear;
+	layer_repeat[unit] = repeat;
+
+	// Reapply the per-layer settings; configureMaterial() intentionally does
+	// not touch the texture pointers, so the input layers keep their textures.
+	configureMaterial();
+	material.TextureLayers[unit].Texture = texture;
 }
 
 void PostProcessingStep::setZBuffer(video::E_COMPARISON_FUNC value)

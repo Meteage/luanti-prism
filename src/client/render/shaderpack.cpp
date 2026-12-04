@@ -59,8 +59,21 @@ const char *uniform_type_name(ShaderPackUniform::Type type);
 bool set_uniform_value(const ShaderPackUniform &uniform,
 		video::IMaterialRendererServices *services);
 
+/// A sampler uniform of a pack pass and the texture unit it should read.
+/// Both `u_texture_<name>` and `texture_<name>` are accepted; the setter only
+/// writes the ones the linked shader actually declares.
+struct ShaderPackSamplerBinding
+{
+	std::string u_name;
+	std::string alias_name;
+	s32 unit = 0;
+	s32 u_id = -1;
+	s32 alias_id = -1;
+};
+
 /**
- * Sets the constants declared in pack.conf as `u_<name>` uniforms.
+ * Sets the constants declared in pack.conf as `u_<name>` uniforms and binds
+ * the sampler uniforms of `pass.<name>.textures` to their texture units.
  *
  * Only cached id lookups and glUniform calls happen per frame; there is no
  * string formatting or heap allocation here.
@@ -68,8 +81,10 @@ bool set_uniform_value(const ShaderPackUniform &uniform,
 class ShaderPackUniformSetter : public IShaderUniformSetterRC
 {
 public:
-	explicit ShaderPackUniformSetter(std::vector<ShaderPackUniform> uniforms) :
-			m_uniforms(std::move(uniforms))
+	ShaderPackUniformSetter(std::vector<ShaderPackUniform> uniforms,
+			std::vector<ShaderPackSamplerBinding> samplers) :
+			m_uniforms(std::move(uniforms)),
+			m_samplers(std::move(samplers))
 	{}
 
 	void onSetUniforms(video::IMaterialRendererServices *services) override
@@ -82,6 +97,12 @@ public:
 			for (ShaderPackUniform &uniform : m_uniforms) {
 				uniform.id = services->getPixelShaderConstantID(uniform.name.c_str());
 				uniform.warned = false;
+			}
+			for (ShaderPackSamplerBinding &sampler : m_samplers) {
+				sampler.u_id = services->getPixelShaderConstantID(
+						sampler.u_name.c_str());
+				sampler.alias_id = services->getPixelShaderConstantID(
+						sampler.alias_name.c_str());
 			}
 		}
 
@@ -99,10 +120,23 @@ public:
 				<< "; check the type declared in the GLSL source"
 				<< std::endl;
 		}
+
+		// A sampler uniform holds the unit index, not a color. The ids were
+		// resolved once above, so this loop only issues two integer uniforms
+		// per binding at most.
+		for (ShaderPackSamplerBinding &sampler : m_samplers) {
+			if (sampler.u_id >= 0)
+				services->setPixelShaderConstant(sampler.u_id,
+						&sampler.unit, 1);
+			if (sampler.alias_id >= 0)
+				services->setPixelShaderConstant(sampler.alias_id,
+						&sampler.unit, 1);
+		}
 	}
 
 private:
 	std::vector<ShaderPackUniform> m_uniforms;
+	std::vector<ShaderPackSamplerBinding> m_samplers;
 	video::IMaterialRendererServices *m_services = nullptr;
 };
 
@@ -1508,10 +1542,6 @@ bool ShaderPack::parseTextures(const Settings &conf,
 		}
 		m_report.textures.push_back(entry.first);
 	}
-	if (!m_textures.empty()) {
-		addUnsupported("texture.<name>.* is parsed and stored; pack texture "
-				"loading and pass binding are implemented in P1-E");
-	}
 	return ok;
 }
 
@@ -1663,6 +1693,7 @@ bool ShaderPack::loadFromSetting(Client *client)
 		addError("pack.conf not found in " + user_conf + " or " + share_conf);
 		return false;
 	}
+	m_pack_dir = pack_dir;
 
 	Settings conf;
 	if (!conf.readConfigFile((pack_dir + DIR_DELIM + "pack.conf").c_str())) {
@@ -2098,8 +2129,22 @@ bool ShaderPack::loadFromSetting(Client *client)
 		source->insertSourceShader(shader_name, "opengl_fragment.glsl",
 				pass.fragment_source);
 
+		// Sampler uniforms for `pass.<name>.textures`. Extra textures are
+		// bound after the regular inputs, so the first extra texture is unit
+		// inputs.size().
+		std::vector<ShaderPackSamplerBinding> samplers;
+		samplers.reserve(pass.textures.size());
+		for (size_t t = 0; t < pass.textures.size(); ++t) {
+			ShaderPackSamplerBinding binding;
+			binding.u_name = "u_texture_" + pass.textures[t];
+			binding.alias_name = "texture_" + pass.textures[t];
+			binding.unit = (s32)(pass.inputs.size() + t);
+			samplers.push_back(std::move(binding));
+		}
+
 		irr_ptr<IShaderUniformSetterRC> setter(
-				new ShaderPackUniformSetter(std::move(pass_uniforms[i])));
+				new ShaderPackUniformSetter(std::move(pass_uniforms[i]),
+						std::move(samplers)));
 
 		try {
 			pass.shader_id = source->getShader(shader_name, ShaderConstants{},
@@ -2730,8 +2775,6 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 			}
 			pass.textures.push_back(texture);
 		}
-		addUnsupported("pass \"" + pass_name + "\".textures is parsed but not "
-				"bound until Wave 2");
 	}
 
 	if (pass.inputs.size() + pass.textures.size() >
@@ -2952,6 +2995,50 @@ bool ShaderPack::validateMaterialVariants(IWritableShaderSource *source)
 	return disabled_effects;
 }
 
+video::ITexture *ShaderPack::getPackTexture(video::IVideoDriver *driver,
+		const ShaderPackTexture &texture)
+{
+	if (!driver)
+		return nullptr;
+
+	// A changed driver invalidates the cached pointers. The driver owns the
+	// textures, so this only forgets them; it never deletes them.
+	if (m_texture_driver != driver) {
+		m_loaded_textures.clear();
+		m_texture_driver = driver;
+	}
+
+	auto it = m_loaded_textures.find(texture.name);
+	if (it != m_loaded_textures.end())
+		return it->second;
+
+	std::string absolute;
+	std::string error;
+	if (!resolve_pack_path(m_pack_dir, texture.file, absolute, error)) {
+		warningstream << "Shader pack \"" << m_name << "\": texture \""
+				<< texture.name << "\": " << error << "; skipping" << std::endl;
+		return nullptr;
+	}
+
+	// IVideoDriver::getTexture() returns a cached texture owned by the driver.
+	// It is deprecated in favour of the texture source API, but is the
+	// documented way to load a standalone image and keeps the pointer valid
+	// for the lifetime of the driver.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+	video::ITexture *loaded = driver->getTexture(io::path(absolute.c_str()));
+#pragma GCC diagnostic pop
+	if (!loaded) {
+		warningstream << "Shader pack \"" << m_name << "\": texture \""
+				<< texture.name << "\": failed to load \"" << texture.file
+				<< "\"; skipping" << std::endl;
+		return nullptr;
+	}
+
+	m_loaded_textures[texture.name] = loaded;
+	return loaded;
+}
+
 RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 		TextureBuffer *buffer, u8 input_texture, v2f scale, Client *client,
 		RenderTarget *final_target)
@@ -3119,6 +3206,35 @@ RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 				step->setBilinearFilter(k, true);
 				step->setTextureWrap(k, false);
 			}
+		}
+
+		// Extra pack textures follow the regular inputs. A missing or broken
+		// file is skipped with a warning; the sampler then points at an
+		// unbound unit instead of aborting the pass.
+		for (size_t t = 0; t < pass.textures.size(); ++t) {
+			const size_t unit = pass.inputs.size() + t;
+			if (unit >= video::MATERIAL_MAX_TEXTURES) {
+				warningstream << "Shader pack \"" << m_name << "\": pass \""
+						<< pass.name << "\" uses more than "
+						<< video::MATERIAL_MAX_TEXTURES
+						<< " texture units; skipping the remaining textures"
+						<< std::endl;
+				break;
+			}
+			auto texture_it = m_textures.find(pass.textures[t]);
+			if (texture_it == m_textures.end()) {
+				warningstream << "Shader pack \"" << m_name << "\": pass \""
+						<< pass.name << "\" references undeclared texture \""
+						<< pass.textures[t] << "\"; skipping" << std::endl;
+				continue;
+			}
+			video::ITexture *pack_texture = getPackTexture(driver,
+					texture_it->second);
+			if (!pack_texture)
+				continue;
+			step->setExtraTexture((u8)t, pack_texture,
+					texture_it->second.filter == ShaderPackFilter::LINEAR,
+					texture_it->second.wrap == ShaderPackWrap::REPEAT);
 		}
 		step->setRenderSource(buffer);
 

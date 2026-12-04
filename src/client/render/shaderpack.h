@@ -132,8 +132,9 @@ struct ShaderPackBuffer
 	bool history = false;
 };
 
-/// A `texture.<name>.*` declaration. Parsed and validated now; loading and
-/// pass binding are implemented in P1-E.
+/// A `texture.<name>.*` declaration. The image is loaded lazily when the
+/// render pipeline is built and then bound to the extra texture units of the
+/// passes that request it.
 struct ShaderPackTexture
 {
 	std::string name;
@@ -423,6 +424,12 @@ private:
 			const std::string &filename, const std::string &source_name,
 			std::string &out, std::string &error);
 
+	/// Load a pack texture through the video driver, caching the result for
+	/// the lifetime of the pack. Returns nullptr if the file is missing or
+	/// cannot be loaded; the caller skips the corresponding texture unit.
+	video::ITexture *getPackTexture(video::IVideoDriver *driver,
+			const ShaderPackTexture &texture);
+
 	bool loadFromSetting(Client *client);
 	bool loadMaterialHook(Client *client, const std::string &pack_dir,
 			const std::string &filename, MaterialHook &hook,
@@ -447,15 +454,23 @@ private:
 	bool validateMaterialVariants(IWritableShaderSource *source);
 
 	std::string m_name;
+	// Absolute pack directory, stored so pack textures can be resolved when
+	// the render pipeline is built.
+	std::string m_pack_dir;
 	bool m_defer_rebuild = false;
 	bool m_active = true;
 	int m_format_version = 1;
 	bool m_v1_keys_warned = false;
 	std::vector<Pass> m_passes;
 	// Parsed v2 declarations. Buffers are allocated by appendPasses(); pack
-	// textures are loaded and bound in P1-E.
+	// textures are loaded on first use while building the pipeline.
 	std::map<std::string, ShaderPackBuffer> m_buffers;
 	std::map<std::string, ShaderPackTexture> m_textures;
+	// Textures loaded through the video driver. The driver caches and owns
+	// these, so the raw pointers are only valid while the driver is alive and
+	// are never deleted here.
+	video::IVideoDriver *m_texture_driver = nullptr;
+	std::map<std::string, video::ITexture *> m_loaded_textures;
 	// Pack-level `uniform.<name>` constants exposed as `u_<name>` to passes.
 	std::vector<ShaderPackUniform> m_pack_uniforms;
 	// Raw configured values aligned with m_pack_uniforms.

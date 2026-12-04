@@ -9,11 +9,11 @@ hook, constants from `pack.conf` (`nodes.uniform.*` /
 precedence over a hook for the same shader.
 
 The pack format has a version 2 with namespaced `pass.*` keys, pack-level
-`uniform.*` constants, `param.*` editor metadata and `#include` support.
-Existing version 1 packs keep working; version 1 keys emit one deprecation
-warning per pack and are mapped to the version 2 model. See
-[v2 format](#v2-format). Version 2 is still the Luanti-native `pack.conf`
-format: Iris/OptiFine files are not loaded or emulated.
+`uniform.*` constants, `param.*` editor metadata, `#include` support and
+pack-local textures/LUTs. Existing version 1 packs keep working; version 1
+keys emit one deprecation warning per pack and are mapped to the version 2
+model. See [v2 format](#v2-format). Version 2 is still the Luanti-native
+`pack.conf` format: Iris/OptiFine files are not loaded or emulated.
 
 Post-processing passes can run in two modes:
 
@@ -131,6 +131,8 @@ The built-in examples are installed in
   vector field.
 - `include-demo`: a version 2 pack whose two passes share
   `lib/common.glsl` through `#include`.
+- `texture-demo`: a version 2 pack that samples a pack-local checker texture
+  in a pass.
 
 Copy one to `<user>/shaderpacks/` to modify it.
 
@@ -178,6 +180,17 @@ shaderpacks/include-demo/
 ├── vignette.frag
 └── lib/
     └── common.glsl
+```
+
+`texture-demo` keeps its image in a subdirectory and binds it in a pass:
+
+```
+shaderpacks/texture-demo/
+├── pack.conf
+├── screen.vert
+├── preview.frag
+└── textures/
+    └── checker.png
 ```
 
 ## File encoding
@@ -264,8 +277,8 @@ and only log a deprecation warning once per pack; they are not rejected.
 
 Version 2 builds on the same pipeline: a full-screen pass list in `passes`, the
 existing ping-pong textures, and the existing material hooks and replacements.
-It adds named buffers, pass render controls and stage ordering inside the pack
-chain. Texture loading/binding, multiple render targets and the scene G-buffer
+It adds named buffers, pass render controls, stage ordering inside the pack
+chain and pack-local textures. Multiple render targets and the scene G-buffer
 are still later work; the tables below mark what is usable today.
 
 ### Version key
@@ -290,7 +303,7 @@ are still later work; the tables below mark what is usable today.
 | `pass.<name>.depth_write` | `true` / `false` | Implemented. |
 | `pass.<name>.cull` | `off`, `back`, `front` | Implemented. |
 | `pass.<name>.output` | `buffer.<name>` or a comma-separated list | Single named output implemented. Multiple outputs need Phase 2 MRT; the parser warns and only the first is rendered. |
-| `pass.<name>.textures` | comma-separated texture names | Parsed only; texture binding is P1-E/Wave 2B. |
+| `pass.<name>.textures` | comma-separated texture names | Implemented. Textures are bound to the units after `pass.<name>.inputs`. |
 | `pass.<name>.uniform.<name>` | constant value | Implemented. |
 
 If `passes` is omitted, pass names are collected from the
@@ -324,9 +337,49 @@ Multiple render targets and the scene G-buffer are not implemented yet.
 | `texture.<name>.filter` | `nearest`, `linear` |
 | `texture.<name>.wrap` | `clamp`, `repeat` |
 
-`texture.*` is parsed and validated, but package texture loading/binding is
-still P1-E/Wave 2B. Named buffers are supported now; do not rely on MRT,
-G-buffer contents or package textures yet.
+`texture.<name>.file` is a pack-relative path. It is resolved with the same
+path safety rules as `#include`, loaded through the video driver when the
+pipeline is built, and kept for the lifetime of the pack. A missing or
+unreadable image logs a warning and that texture is skipped; the rest of the
+pack keeps working. Named buffers are supported now; do not rely on MRT or
+G-buffer contents yet.
+
+### Pack textures and LUTs
+
+A pass requests pack textures with an ordered list:
+
+```ini
+pass.preview.textures = checker
+pass.preview.inputs = scene
+```
+
+Textures are bound to texture units **after** the pass inputs. With one
+`scene` input, `checker` uses unit 1; with `scene, depth` it uses unit 2, and
+so on. `video::MATERIAL_MAX_TEXTURES` is 4, so a pass can use at most four
+units in total (inputs plus extra textures). A pass that exceeds the limit is
+rejected at load time; the runtime also skips any extra binding it cannot
+perform.
+
+Declare the sampler in GLSL as either of these (both names are accepted; the
+engine sets whichever one the shader declares, or both if present):
+
+```glsl
+uniform sampler2D u_texture_checker;
+// alias:
+// uniform sampler2D texture_checker;
+```
+
+`texture.<name>.filter` and `texture.<name>.wrap` apply to the corresponding
+`SMaterial::TextureLayers` entry. `nearest` is useful for pixel-art and LUTs
+with hard edges; `linear` smooths gradients. `repeat` is required when a
+shader samples outside the `[0, 1]` range (for example a tiled checkerboard).
+
+Pack textures are plain images; they are not render targets and cannot be
+written by a pass. For a color-grading LUT, store a 1D gradient as a small 2D
+image (for example 256x1) and sample it with the luminance or another scalar
+as the x coordinate. The `texture-demo` example renders a small checker
+texture as a full-screen preview; lower its `strength` parameter to blend it
+over the scene.
 
 ### Uniforms and parameter metadata
 
@@ -716,7 +769,9 @@ shaders as `u_<name>`. Pass-scoped `pass.<name>.uniform.<name>` constants work
 the same way as version 1 `<pass>.uniform.<name>` constants.
 
 The scene input texture is bound to `texture0`, the second input to
-`texture1`, and so on.
+`texture1`, and so on. Pack textures from `pass.<name>.textures` continue the
+numbering after the inputs and are read through `u_texture_<name>` (or the
+`texture_<name>` alias), not through `textureN`.
 
 The `depth` input is the raw non-linear OpenGL depth buffer, where 1.0 is the
 far plane. To get a roughly linear value, use the same mapping as the built-in
@@ -804,10 +859,14 @@ void main(void)
 - A version 2 pack with both `pass.grade.fragment` and `grade.fragment` uses the
   version 2 key. A version 1 key that is still read only logs a deprecation
   warning once; it is not an error.
-- `stage`, `clear`, `blend`, `depth_test`, `depth_write`, `cull`, `output` and
-  named `buffer.*` targets are implemented. `pass.textures` / `texture.*` are
-  still parsed only, and multiple outputs (MRT) are Phase 2. All stages still
+- `stage`, `clear`, `blend`, `depth_test`, `depth_write`, `cull`, `output`,
+  named `buffer.*` targets and `pass.textures` / `texture.*` are implemented.
+  Multiple outputs (MRT) and the scene G-buffer are Phase 2. All stages still
   run after `second_stage`; pre-3D `prepare`/`begin` is Phase 2.
+- A pack texture that does not appear is usually missing from the pack, has an
+  invalid relative path, or is not declared. Check the warning in the log and
+  the sampler name (`u_texture_<name>` or `texture_<name>`). A pass can use at
+  most four texture units including its inputs.
 - An `#include` path must be relative to the pack directory. A leading `/`, a
   drive letter, a backslash, `..`, a missing file or a cycle is an error. Large
   include trees are rejected after 16 levels, 64 files or 1 MB.
