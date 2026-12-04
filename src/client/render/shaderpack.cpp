@@ -436,6 +436,7 @@ bool ShaderPack::loadFromSetting(Client *client)
 	// Parse material uniforms before any shader source is touched, so that an
 	// invalid value rejects the pack without applying partial changes.
 	auto load_material_uniforms = [&](const std::string &prefix,
+			const std::string &scope,
 			std::vector<ShaderPackUniform> &uniforms) {
 		for (const std::string &key : conf.getNames()) {
 			if (!str_starts_with(key, prefix))
@@ -452,6 +453,13 @@ bool ShaderPack::loadFromSetting(Client *client)
 			std::string uniform_value;
 			conf.getNoEx(key, uniform_value);
 
+			// Main-menu parameter overrides are stored in minetest.conf so
+			// built-in packs (which may be read-only) can be tuned too.
+			std::string override_value;
+			if (g_settings->getNoEx("shader_pack_override." + pack_name +
+					"." + scope + "." + uniform_name, override_value))
+				uniform_value = override_value;
+
 			ShaderPackUniform uniform;
 			if (!parse_uniform("u_" + uniform_name, uniform_value, uniform)) {
 				warningstream << "Shader pack \"" << pack_name
@@ -464,8 +472,9 @@ bool ShaderPack::loadFromSetting(Client *client)
 		}
 		return true;
 	};
-	if (!load_material_uniforms("nodes.uniform.", nodes_uniforms) ||
-			!load_material_uniforms("objects.uniform.", objects_uniforms))
+	if (!load_material_uniforms("nodes.uniform.", "nodes", nodes_uniforms) ||
+			!load_material_uniforms("objects.uniform.", "objects",
+					objects_uniforms))
 		return false;
 
 	const bool has_material_uniforms = !nodes_uniforms.empty() ||
@@ -1086,6 +1095,11 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 
 		std::string uniform_value;
 		conf.getNoEx(key, uniform_value);
+
+		std::string override_value;
+		if (g_settings->getNoEx("shader_pack_override." + m_name +
+				".pass." + pass_name + "." + uniform_name, override_value))
+			uniform_value = override_value;
 
 		ShaderPackUniform uniform;
 		if (!parse_uniform("u_" + uniform_name, uniform_value, uniform)) {

@@ -41,6 +41,36 @@ The tab only scans when it is opened or refreshed. Pack changes are applied
 when you enter a world, because the post-processing pipeline is created at
 that point; you do not need to restart the engine.
 
+## Adjusting pack parameters
+
+If the active pack declares uniforms, the shader pack page shows a
+**Parameters** action. It opens an editor with:
+
+- sliders for float and int uniforms,
+- checkboxes for bool uniforms,
+- text fields for vectors and other values.
+
+The values in `pack.conf` are defaults. The editor stores user overrides in
+`minetest.conf`, so built-in packs can be tuned without editing read-only
+files:
+
+```ini
+shader_pack_override.<pack>.nodes.<name> = <value>
+shader_pack_override.<pack>.objects.<name> = <value>
+shader_pack_override.<pack>.pass.<pass>.<name> = <value>
+```
+
+For example:
+
+```ini
+shader_pack_override.goldenhour.nodes.warmth = 0.6
+shader_pack_override.goldenhour.pass.grade.strength = 0.7
+```
+
+Changes take effect when you enter a world. **Apply** saves the values,
+**Reset** removes all overrides for the active pack and restores its
+`pack.conf` defaults.
+
 ## Directory layout
 
 Packs are looked up by name, with user packs taking priority:

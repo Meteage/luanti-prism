@@ -7,6 +7,7 @@ local C = mm_theme.COLORS
 -- never from the per-frame formspec builder.
 local packs = {}
 local scanned = false
+local editing_params = false
 
 local function tex(name)
 	return mm_theme.tex(name)
@@ -40,6 +41,97 @@ local function clean_meta(value)
 	return value
 end
 
+local function trim(s)
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+-- Collect adjustable uniforms from pack.conf. Values may be overridden by
+-- minetest.conf keys so built-in packs can be tuned without editing them.
+local function parse_params(conf, pack_name)
+	local params = {}
+	local passes = {}
+	for pass_name in (conf:get("passes") or ""):gmatch("[^,]+") do
+		pass_name = trim(pass_name)
+		if pass_name ~= "" then
+			passes[pass_name] = true
+		end
+	end
+
+	local function add(scope, pass_name, name, key)
+		local default = conf:get(key)
+		if not default then
+			return
+		end
+		local setting_key
+		if scope == "pass" then
+			setting_key = "shader_pack_override." .. pack_name .. ".pass." ..
+					pass_name .. "." .. name
+		else
+			setting_key = "shader_pack_override." .. pack_name .. "." ..
+					scope .. "." .. name
+		end
+		local value = core.settings:get(setting_key) or default
+		value = trim(value)
+		local kind = "string"
+		if value == "true" or value == "false" then
+			kind = "bool"
+		elseif tonumber(value) then
+			kind = value:find("[%.eE]") and "float" or "int"
+		elseif value:find(",") then
+			kind = "vector"
+		end
+		local min, max = 0, 1
+		if kind == "int" then
+			local n = tonumber(value) or 0
+			min = math.min(0, n * 2)
+			max = math.max(10, n * 2)
+		elseif kind == "float" then
+			local n = tonumber(value) or 0
+			min = math.min(0, n * 2)
+			max = math.max(1, n * 2)
+		end
+		params[#params + 1] = {
+			scope = scope,
+			pass_name = pass_name,
+			name = name,
+			key = key,
+			default = default,
+			value = value,
+			kind = kind,
+			min = min,
+			max = max,
+			setting_key = setting_key,
+		}
+	end
+
+	for _, key in ipairs(conf:get_names()) do
+		local name
+		if key:match("^nodes%.uniform%.") then
+			name = key:sub(#"nodes.uniform." + 1)
+			add("nodes", nil, name, key)
+		elseif key:match("^objects%.uniform%.") then
+			name = key:sub(#"objects.uniform." + 1)
+			add("objects", nil, name, key)
+		else
+			local prefix, uname = key:match("^(.+)%.uniform%.(.+)$")
+			if prefix and passes[prefix] then
+				add("pass", prefix, uname, key)
+			end
+		end
+	end
+
+	table.sort(params, function(a, b)
+		if a.scope ~= b.scope then
+			return a.scope < b.scope
+		end
+		if (a.pass_name or "") ~= (b.pass_name or "") then
+			return (a.pass_name or "") < (b.pass_name or "")
+		end
+		return a.name < b.name
+	end)
+	return params
+end
+
 local function read_pack(dir, name, source)
 	local has_conf = false
 	for _, file in ipairs(safe_dir_list(dir, false)) do
@@ -64,6 +156,7 @@ local function read_pack(dir, name, source)
 				or fgettext("No description"),
 		author = clean_meta(conf:get("author")),
 		source = source,
+		params = parse_params(conf, name),
 	}
 end
 
@@ -189,9 +282,16 @@ local function get_formspec(tabview, name, tabdata)
 			core.colorize(C.text_dim, fitted_escaped(postproc_text, CW - 0.3)))
 
 	local actions = {}
-	if active ~= "" then
+	if editing_params and active_pack then
+		actions[#actions + 1] = {type = "link", name = "shaderpacks_back",
+				label = fgettext("Back"), width = 1.0}
+	elseif active ~= "" then
 		actions[#actions + 1] = {type = "link", name = "shaderpacks_disable",
 				label = fgettext("Disable shaders"), width = 1.6}
+		if active_pack and #active_pack.params > 0 then
+			actions[#actions + 1] = {type = "link", name = "shaderpacks_params",
+					label = fgettext("Parameters"), width = 1.3}
+		end
 	end
 	actions[#actions + 1] = {type = "link", name = "shaderpacks_refresh",
 			label = fgettext("Refresh"), width = 1.2}
@@ -200,6 +300,59 @@ local function get_formspec(tabview, name, tabdata)
 	local action_pos = mm_layout.right_align(CW - 0.1, 0.12, actions, {gap = 0.2})
 	for _, pos in ipairs(action_pos) do
 		text_link(out, pos.x, pos.y, pos.w, pos.name, pos.label)
+	end
+
+	-- Parameter editor ------------------------------------------------------
+	if editing_params and active_pack and #active_pack.params > 0 then
+		local panel_y = header_h + 0.2
+		local panel_h = CH - panel_y - 0.45
+		out[#out + 1] = ("box[0,%f;%f,%f;%s]"):format(panel_y, CW, panel_h,
+				C.card)
+		out[#out + 1] = ("label[0.15,%f;%s]"):format(panel_y + 0.12,
+				core.colorize(C.accent,
+						fitted_escaped(fgettext("Parameters: $1", active_pack.title),
+								CW - 0.3)))
+
+		local list_y = panel_y + 0.65
+		for i, p in ipairs(active_pack.params) do
+			local y = list_y + (i - 1) * 0.82
+			local prefix = p.scope == "pass" and (p.pass_name .. " · ")
+					or (p.scope .. " · ")
+			out[#out + 1] = ("label[0.05,%f;%s]"):format(y,
+					core.colorize(C.text, fitted_escaped(prefix .. p.name,
+							CW - 1.0)))
+			if p.kind == "bool" then
+				local selected = p.value == "true" and "true" or "false"
+				out[#out + 1] = ("checkbox[5.0,%f;param_%d;;%s]"):format(
+						y + 0.3, i, selected)
+				out[#out + 1] = ("label[5.6,%f;%s]"):format(y + 0.28,
+						core.colorize(C.text_dim, p.value))
+			elseif p.kind == "float" or p.kind == "int" then
+				local range = math.max(0.0001, p.max - p.min)
+				local value = ((tonumber(p.value) or 0) - p.min) / range
+				value = math.max(0, math.min(1000, math.floor(value * 1000 + 0.5)))
+				out[#out + 1] = "scrollbaroptions[min=0;max=1000;smallstep=5;largestep=50;thumbsize=0]"
+				out[#out + 1] = ("scrollbar[5.0,%f;%f,0.3;horizontal;param_%d;%d]"):format(
+						y + 0.3, CW - 8.6, i, value)
+				local shown = p.kind == "int"
+						and ("%d"):format(tonumber(p.value) or 0)
+						or ("%.3g"):format(tonumber(p.value) or 0)
+				out[#out + 1] = ("label[%f,%f;%s]"):format(CW - 3.4, y + 0.28,
+						core.colorize(C.text_dim, shown))
+			else
+				out[#out + 1] = ("field[5.0,%f;%f,0.5;param_%d;;%s]"):format(
+						y + 0.05, CW - 5.5, i, core.formspec_escape(p.value))
+			end
+		end
+		out[#out + 1] = ("button[0.15,%f;2.0,0.6;shaderparams_apply;%s]"):format(
+				CH - 1.45, fgettext("Apply"))
+		out[#out + 1] = ("button[2.3,%f;2.0,0.6;shaderparams_reset;%s]"):format(
+				CH - 1.45, fgettext("Reset"))
+		out[#out + 1] = ("label[%f,%f;%s]"):format(4.5, CH - 1.15,
+				core.colorize(C.text_dim,
+						fitted_escaped(fgettext("Parameters take effect when you enter a world."),
+								CW - 4.7)))
+		return table.concat(out)
 	end
 
 	-- Pack cards -------------------------------------------------------------
@@ -289,8 +442,66 @@ local function main_button_handler(this, fields, name, tabdata)
 		return true
 	end
 
+	if fields.shaderpacks_params then
+		editing_params = true
+		return true
+	end
+
+	if fields.shaderpacks_back then
+		editing_params = false
+		return true
+	end
+
 	if fields.shaderpacks_disable then
 		core.settings:set("shader_pack", "")
+		editing_params = false
+		rescan()
+		return true
+	end
+
+	local active = (core.settings:get("shader_pack") or ""):trim()
+	local active_pack
+	for _, pack in ipairs(packs) do
+		if pack.name == active then
+			active_pack = pack
+			break
+		end
+	end
+
+	if fields.shaderparams_apply and active_pack then
+		for i, p in ipairs(active_pack.params) do
+			local field_name = "param_" .. i
+			local value
+			if p.kind == "bool" then
+				value = fields[field_name] == "true" and "true" or "false"
+			elseif p.kind == "float" or p.kind == "int" then
+				local raw = tonumber(fields[field_name]) or 0
+				local n = p.min + (p.max - p.min) * raw / 1000
+				if p.kind == "int" then
+					n = math.floor(n + 0.5)
+					value = ("%d"):format(n)
+				else
+					value = ("%.3f"):format(n)
+				end
+			else
+				value = trim(fields[field_name] or "")
+			end
+			if value and value ~= "" then
+				core.settings:set(p.setting_key, value)
+			else
+				core.settings:remove(p.setting_key)
+			end
+		end
+		core.settings:write()
+		rescan()
+		return true
+	end
+
+	if fields.shaderparams_reset and active_pack then
+		for _, p in ipairs(active_pack.params) do
+			core.settings:remove(p.setting_key)
+		end
+		core.settings:write()
 		rescan()
 		return true
 	end
@@ -298,6 +509,7 @@ local function main_button_handler(this, fields, name, tabdata)
 	for i, pack in ipairs(packs) do
 		if fields["shaderpack_card_" .. i] then
 			core.settings:set("shader_pack", pack.name)
+			editing_params = false
 			rescan()
 			return true
 		end
