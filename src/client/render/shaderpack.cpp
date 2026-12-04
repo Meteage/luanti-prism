@@ -18,11 +18,15 @@
 
 #include <ISceneManager.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <exception>
+#include <filesystem>
 #include <limits>
 #include <string_view>
 #include <utility>
@@ -40,6 +44,7 @@ MaterialUniformStore &materialUniformStore()
 }
 
 std::unique_ptr<ShaderPack> g_preloaded_pack;
+ShaderPackReport g_last_report;
 
 // Defined below; used by the uniform setters above their definitions.
 const char *uniform_type_name(ShaderPackUniform::Type type);
@@ -205,6 +210,23 @@ bool parse_integer(const std::string &text, s32 &out)
 	return true;
 }
 
+/// Strict boolean parser for v2 keys. Accepts the same spellings as Irrlicht
+/// and the engine's config files, but rejects anything else instead of
+/// silently treating it as false.
+bool parse_bool(const std::string &text, bool &out)
+{
+	const std::string value = lowercase(trim_str(text));
+	if (value == "true" || value == "yes" || value == "on" || value == "1") {
+		out = true;
+		return true;
+	}
+	if (value == "false" || value == "no" || value == "off" || value == "0") {
+		out = false;
+		return true;
+	}
+	return false;
+}
+
 std::vector<std::string> split_components(std::string_view value)
 {
 	std::vector<std::string> parts;
@@ -282,9 +304,188 @@ bool is_safe_filename(const std::string &filename)
 {
 	if (filename.empty() || filename == "." || filename == "..")
 		return false;
+	for (unsigned char c : filename) {
+		if (c < 0x20 || c == 0x7f)
+			return false;
+	}
 	return filename.find('/') == std::string::npos &&
 			filename.find('\\') == std::string::npos &&
 			filename.find(':') == std::string::npos;
+}
+
+/// A pack-relative path (may contain subdirectories) that cannot escape the
+/// pack directory. Backslashes, drive letters, absolute paths, empty
+/// components and `..` traversal are rejected.
+bool is_safe_relative_path(const std::string &path)
+{
+	if (path.empty() || path == "." || path == "..")
+		return false;
+	if (path.front() == '/' || path.front() == '\\')
+		return false;
+	if (path.find('\\') != std::string::npos ||
+			path.find(':') != std::string::npos)
+		return false;
+	for (unsigned char c : path) {
+		if (c < 0x20 || c == 0x7f)
+			return false;
+	}
+
+	size_t start = 0;
+	while (start <= path.size()) {
+		const size_t end = path.find('/', start);
+		const std::string component = path.substr(start,
+				end == std::string::npos ? std::string::npos : end - start);
+		if (component.empty() || component == "." || component == "..")
+			return false;
+		if (end == std::string::npos)
+			break;
+		start = end + 1;
+	}
+	return true;
+}
+
+#ifdef _WIN32
+bool path_component_equal(const std::filesystem::path &a,
+		const std::filesystem::path &b)
+{
+	const std::wstring &left = a.native();
+	const std::wstring &right = b.native();
+	if (left.size() != right.size())
+		return false;
+	for (size_t i = 0; i < left.size(); ++i) {
+		if (std::towlower(left[i]) != std::towlower(right[i]))
+			return false;
+	}
+	return true;
+}
+#else
+bool path_component_equal(const std::filesystem::path &a,
+		const std::filesystem::path &b)
+{
+	return a == b;
+}
+#endif
+
+/// Check that @p candidate is equal to or below @p base.
+bool path_is_within(const std::filesystem::path &base,
+		const std::filesystem::path &candidate)
+{
+	auto base_it = base.begin();
+	auto cand_it = candidate.begin();
+	for (; base_it != base.end(); ++base_it, ++cand_it) {
+		if (cand_it == candidate.end() ||
+				!path_component_equal(*base_it, *cand_it))
+			return false;
+	}
+	return true;
+}
+
+/**
+ * Resolve a pack-relative path to a canonical absolute path.
+ *
+ * Existing symlinks are resolved before the containment check, so a symlink
+ * inside the pack cannot be used to read files outside of it.
+ */
+bool resolve_pack_path(const std::string &pack_dir,
+		const std::string &relative, std::string &out, std::string &error)
+{
+	if (!is_safe_relative_path(relative)) {
+		error = "invalid relative path \"" + relative + "\"";
+		return false;
+	}
+
+	const std::string candidate = pack_dir + DIR_DELIM + relative;
+	if (!fs::PathExists(candidate)) {
+		error = "file not found: \"" + relative + "\"";
+		return false;
+	}
+
+	std::error_code ec;
+	try {
+		const auto base = std::filesystem::weakly_canonical(
+				std::filesystem::u8path(pack_dir), ec);
+		if (ec) {
+			error = "cannot resolve the pack directory";
+			return false;
+		}
+		const auto path = std::filesystem::weakly_canonical(
+				std::filesystem::u8path(candidate), ec);
+		if (ec) {
+			error = "cannot resolve \"" + relative + "\"";
+			return false;
+		}
+		if (!path_is_within(base, path)) {
+			error = "path escapes the pack directory: \"" + relative + "\"";
+			return false;
+		}
+
+		out = path.u8string();
+	} catch (const std::exception &e) {
+		error = "cannot resolve \"" + relative + "\": " + e.what();
+		return false;
+	}
+	return true;
+}
+
+/// Normalize a canonical path for cycle detection. Windows paths are compared
+/// case-insensitively; other platforms keep exact byte comparison.
+std::string make_cycle_key(const std::string &absolute)
+{
+#ifdef _WIN32
+	std::string key = absolute;
+	for (char &c : key) {
+		const unsigned char uc = static_cast<unsigned char>(c);
+		if (uc < 0x80)
+			c = static_cast<char>(std::tolower(uc));
+	}
+	return key;
+#else
+	return absolute;
+#endif
+}
+
+bool parse_filter(const std::string &text, ShaderPackFilter &out)
+{
+	const std::string value = lowercase(trim_str(text));
+	if (value == "nearest") {
+		out = ShaderPackFilter::NEAREST;
+		return true;
+	}
+	if (value == "linear") {
+		out = ShaderPackFilter::LINEAR;
+		return true;
+	}
+	return false;
+}
+
+bool parse_wrap(const std::string &text, ShaderPackWrap &out)
+{
+	const std::string value = lowercase(trim_str(text));
+	if (value == "clamp" || value == "clamp_to_edge") {
+		out = ShaderPackWrap::CLAMP;
+		return true;
+	}
+	if (value == "repeat") {
+		out = ShaderPackWrap::REPEAT;
+		return true;
+	}
+	return false;
+}
+
+bool parse_buffer_format(const std::string &text, ShaderPackBufferFormat &out)
+{
+	const std::string value = lowercase(trim_str(text));
+	if (value == "rgba8") out = ShaderPackBufferFormat::RGBA8;
+	else if (value == "rgba16f") out = ShaderPackBufferFormat::RGBA16F;
+	else if (value == "r16f") out = ShaderPackBufferFormat::R16F;
+	else if (value == "r8") out = ShaderPackBufferFormat::R8;
+	else if (value == "rg8") out = ShaderPackBufferFormat::RG8;
+	else if (value == "rgb8") out = ShaderPackBufferFormat::RGB8;
+	else if (value == "rgba16") out = ShaderPackBufferFormat::RGBA16;
+	else if (value == "rgba32f") out = ShaderPackBufferFormat::RGBA32F;
+	else if (value == "r32f") out = ShaderPackBufferFormat::R32F;
+	else return false;
+	return true;
 }
 
 const char *uniform_type_name(ShaderPackUniform::Type type)
@@ -513,22 +714,39 @@ void coerce_uniform(ShaderPackUniform &uniform, const std::string &text,
 	}
 }
 
-/// Apply the types collected from the GLSL sources to configured uniforms.
-void apply_declared_uniform_types(const DeclaredUniformTypes &declared,
+/**
+ * Apply the types configured through `param.*` or declared in the GLSL sources
+ * to configured uniforms. Explicit metadata wins over the GLSL declaration,
+ * which in turn wins over the literal inference done by parse_uniform().
+ */
+void apply_uniform_types(const DeclaredUniformTypes &declared,
+		const ShaderPackParamMetadataMap &metadata,
+		const std::string &scope_prefix,
 		std::vector<ShaderPackUniform> &uniforms,
 		const std::vector<std::string> &raw_values)
 {
 	for (size_t i = 0; i < uniforms.size() && i < raw_values.size(); ++i) {
-		auto it = declared.find(uniforms[i].name);
+		const std::string &uniform_name = uniforms[i].name;
+		const std::string metadata_key = scope_prefix +
+				(uniform_name.size() > 2 && uniform_name[0] == 'u' &&
+				uniform_name[1] == '_' ? uniform_name.substr(2) : uniform_name);
+		auto meta = metadata.find(metadata_key);
+		if (meta != metadata.end() && meta->second.has_type) {
+			coerce_uniform(uniforms[i], raw_values[i], meta->second.type);
+			continue;
+		}
+		auto it = declared.find(uniform_name);
 		if (it != declared.end())
 			coerce_uniform(uniforms[i], raw_values[i], it->second);
 	}
 }
 
-bool read_file(const std::string &path, std::string &out)
+/// Read a file and strip a UTF-8 BOM. Empty files are accepted; callers that
+/// need content check the result themselves.
+bool read_file_allow_empty(const std::string &path, std::string &out)
 {
 	out.clear();
-	if (!fs::ReadFile(path, out, true) || out.empty())
+	if (!fs::ReadFile(path, out, true))
 		return false;
 
 	// Strip a UTF-8 BOM. Editors like Notepad may add one, but it is invalid
@@ -538,6 +756,228 @@ bool read_file(const std::string &path, std::string &out)
 			static_cast<unsigned char>(out[1]) == 0xBB &&
 			static_cast<unsigned char>(out[2]) == 0xBF)
 		out.erase(0, 3);
+	return true;
+}
+
+bool read_file(const std::string &path, std::string &out)
+{
+	return read_file_allow_empty(path, out) && !out.empty();
+}
+
+/// Strip `//` and `/* ... */` comments from one line. @p in_block_comment is
+/// carried across lines so an `#include` inside a block comment is ignored.
+std::string strip_line_comments(std::string_view line, bool &in_block_comment)
+{
+	std::string result;
+	result.reserve(line.size());
+	for (size_t i = 0; i < line.size();) {
+		if (in_block_comment) {
+			if (line[i] == '*' && i + 1 < line.size() && line[i + 1] == '/') {
+				in_block_comment = false;
+				i += 2;
+			} else {
+				++i;
+			}
+		} else if (line[i] == '/' && i + 1 < line.size() &&
+				line[i + 1] == '/') {
+			break;
+		} else if (line[i] == '/' && i + 1 < line.size() &&
+				line[i + 1] == '*') {
+			in_block_comment = true;
+			i += 2;
+		} else {
+			result += line[i++];
+		}
+	}
+	return result;
+}
+
+struct IncludeContext
+{
+	static constexpr size_t MAX_DEPTH = 16;
+	static constexpr size_t MAX_FILES = 64;
+	static constexpr size_t MAX_BYTES = 1024 * 1024;
+
+	std::string pack_dir;
+	// Canonical paths of the files currently being expanded, used for cycle
+	// detection.
+	std::vector<std::string> stack;
+	// Total number of source files in this include tree (including the root)
+	// and their combined size.
+	size_t files = 0;
+	size_t bytes = 0;
+};
+
+bool expand_includes_recursive(IncludeContext &ctx, const std::string &source,
+		const std::string &source_name, size_t depth, std::string &out,
+		std::string &error);
+
+/**
+ * Expand one `#include "path"` directive.
+ *
+ * The output keeps logical line numbers valid with numeric `#line` directives
+ * and a comment naming the included file. A quoted filename in `#line` is not
+ * standard GLSL (and is unsupported by GLSL ES), so it is deliberately not
+ * emitted.
+ */
+bool expand_include(IncludeContext &ctx, const std::string &relative,
+		const std::string &location, size_t line_no, size_t parent_depth,
+		std::string &out, std::string &error)
+{
+	std::string absolute;
+	std::string resolve_error;
+	if (!resolve_pack_path(ctx.pack_dir, relative, absolute, resolve_error)) {
+		error = location + ": #include \"" + relative + "\": " +
+				resolve_error;
+		return false;
+	}
+	const std::string cycle_key = make_cycle_key(absolute);
+
+	for (const std::string &active : ctx.stack) {
+		if (active == cycle_key) {
+			error = location + ": circular #include of \"" + relative + "\"";
+			return false;
+		}
+	}
+
+	if (ctx.files >= IncludeContext::MAX_FILES) {
+		error = location + ": too many source files in the include tree "
+				"(maximum " + std::to_string(IncludeContext::MAX_FILES) + ")";
+		return false;
+	}
+
+	// Check the size before reading so a huge included file cannot exhaust
+	// memory before the total limit is enforced.
+	try {
+		std::error_code ec;
+		const uintmax_t file_size = std::filesystem::file_size(
+				std::filesystem::u8path(absolute), ec);
+		const size_t remaining = ctx.bytes >= IncludeContext::MAX_BYTES ?
+				0 : IncludeContext::MAX_BYTES - ctx.bytes;
+		if (!ec && file_size > remaining) {
+			error = location + ": expanded source exceeds " +
+					std::to_string(IncludeContext::MAX_BYTES / 1024) +
+					" KiB";
+			return false;
+		}
+	} catch (const std::exception &) {
+		// Fall back to the post-read check below.
+	}
+
+	std::string included_source;
+	if (!read_file_allow_empty(absolute, included_source)) {
+		error = location + ": cannot read included file \"" + relative + "\"";
+		return false;
+	}
+
+	++ctx.files;
+	ctx.bytes += included_source.size();
+	if (ctx.bytes > IncludeContext::MAX_BYTES) {
+		error = location + ": expanded source exceeds " +
+				std::to_string(IncludeContext::MAX_BYTES / 1024) + " KiB";
+		return false;
+	}
+
+	out += "// shaderpack include: ";
+	out += relative;
+	out += "\n#line 1\n";
+
+	ctx.stack.push_back(cycle_key);
+	if (!expand_includes_recursive(ctx, included_source, relative,
+			parent_depth + 1, out, error)) {
+		ctx.stack.pop_back();
+		return false;
+	}
+	ctx.stack.pop_back();
+
+	// Continue at the line after the directive in the parent file.
+	out += "#line ";
+	out += std::to_string(line_no + 1);
+	out += "\n";
+	return true;
+}
+
+/**
+ * Expand all `#include "..."` directives in @p source.
+ *
+ * Includes are resolved relative to the pack directory, never relative to the
+ * including file. Depth, file count, total size and cycles are bounded.
+ */
+bool expand_includes_recursive(IncludeContext &ctx, const std::string &source,
+		const std::string &source_name, size_t depth, std::string &out,
+		std::string &error)
+{
+	if (depth > IncludeContext::MAX_DEPTH) {
+		error = source_name + ": include nesting is too deep (maximum " +
+				std::to_string(IncludeContext::MAX_DEPTH) + ")";
+		return false;
+	}
+
+	bool in_block_comment = false;
+	size_t pos = 0;
+	size_t line_no = 1;
+	while (pos < source.size()) {
+		const size_t end = source.find('\n', pos);
+		std::string_view raw = std::string_view(source).substr(pos,
+				end == std::string::npos ? std::string::npos : end - pos);
+		if (!raw.empty() && raw.back() == '\r')
+			raw.remove_suffix(1);
+
+		const bool was_in_block_comment = in_block_comment;
+		const std::string code = strip_line_comments(raw, in_block_comment);
+		const std::string trimmed = trim_str(code);
+
+		bool is_include = false;
+		if (str_starts_with(trimmed, "#include")) {
+			const size_t after = std::string("#include").size();
+			is_include = trimmed.size() == after ||
+					std::isspace(static_cast<unsigned char>(trimmed[after]));
+		}
+
+		if (!is_include) {
+			out.append(raw);
+			out.push_back('\n');
+		} else {
+			const std::string location = source_name + ":" +
+					std::to_string(line_no);
+			// A block comment that starts or ends on the include line would
+			// be partially dropped together with the directive, corrupting
+			// the remaining source. Reject this rare case explicitly.
+			if (was_in_block_comment || in_block_comment) {
+				error = location + ": #include inside a multi-line block "
+						"comment is not supported";
+				return false;
+			}
+			const std::string argument = trim_str(trimmed.substr(8));
+			if (argument.empty()) {
+				error = location + ": missing include path";
+				return false;
+			}
+			if (argument.front() != '"') {
+				error = location + ": only #include \"path\" is supported";
+				return false;
+			}
+			const size_t quote = argument.find('"', 1);
+			if (quote == std::string::npos) {
+				error = location + ": unterminated include path";
+				return false;
+			}
+			const std::string relative = argument.substr(1, quote - 1);
+			const std::string trailing = trim_str(argument.substr(quote + 1));
+			if (!trailing.empty()) {
+				error = location + ": unexpected text after include path";
+				return false;
+			}
+			if (!expand_include(ctx, relative, location, line_no, depth, out,
+					error))
+				return false;
+		}
+
+		if (end == std::string::npos)
+			break;
+		pos = end + 1;
+		++line_no;
+	}
 	return true;
 }
 
@@ -573,11 +1013,16 @@ IShaderUniformSetter *MaterialUniformFactory::create(const std::string &name)
 std::unique_ptr<ShaderPack> ShaderPack::load(Client *client,
 		bool defer_rebuild)
 {
+	g_last_report = ShaderPackReport();
 	if (!client)
 		return nullptr;
 	std::unique_ptr<ShaderPack> pack(new ShaderPack());
 	pack->m_defer_rebuild = defer_rebuild;
-	if (!pack->loadFromSetting(client))
+	const bool loaded = pack->loadFromSetting(client);
+	// Keep the report of rejected packs as well; the main-menu validation UI
+	// and the future CLI need the error list.
+	g_last_report = pack->m_report;
+	if (!loaded)
 		return nullptr;
 	return pack;
 }
@@ -592,6 +1037,11 @@ void preload(Client *client)
 ShaderPack *getPreloaded()
 {
 	return g_preloaded_pack.get();
+}
+
+const ShaderPackReport &getLastReport()
+{
+	return g_last_report;
 }
 
 bool disablePreloaded(Client *client)
@@ -670,6 +1120,466 @@ void ShaderPack::disableMaterialEffects(IWritableShaderSource *source)
 	m_active = false;
 }
 
+namespace
+{
+
+bool is_known_param_field(const std::string &field)
+{
+	return field == "type" || field == "min" || field == "max" ||
+			field == "step" || field == "label" ||
+			field == "description" || field == "enum";
+}
+
+/// Match `prefix<name>.<field>` for one of the known @p fields.
+bool match_key_suffix(const std::string &key, const std::string &prefix,
+		const char *const *fields, size_t field_count, std::string &name,
+		size_t &field_index)
+{
+	for (size_t i = 0; i < field_count; ++i) {
+		const std::string suffix = std::string(".") + fields[i];
+		if (key.size() > prefix.size() + suffix.size() &&
+				key.compare(key.size() - suffix.size(), suffix.size(),
+						suffix) == 0) {
+			name = key.substr(prefix.size(),
+					key.size() - prefix.size() - suffix.size());
+			field_index = i;
+			return true;
+		}
+	}
+	return false;
+}
+
+} // namespace
+
+void ShaderPack::addWarning(const std::string &message)
+{
+	if (m_name.empty())
+		warningstream << "Shader pack: " << message << std::endl;
+	else
+		warningstream << "Shader pack \"" << m_name << "\": " << message
+				<< std::endl;
+	m_report.warnings.push_back(message);
+}
+
+void ShaderPack::addError(const std::string &message)
+{
+	if (m_name.empty())
+		warningstream << "Shader pack: " << message << std::endl;
+	else
+		warningstream << "Shader pack \"" << m_name << "\": " << message
+				<< std::endl;
+	m_report.errors.push_back(message);
+}
+
+void ShaderPack::addUnsupported(const std::string &message)
+{
+	m_report.unsupported.push_back(message);
+	verbosestream << "Shader pack \"" << m_name
+			<< "\": not implemented yet: " << message << std::endl;
+}
+
+void ShaderPack::warnDeprecatedKeys()
+{
+	if (m_v1_keys_warned)
+		return;
+	m_v1_keys_warned = true;
+	addWarning("uses deprecated v1 pass keys; prefer format_version = 2 and "
+			"pass.<name>.* keys");
+}
+
+bool ShaderPack::parseParamField(const std::string &target,
+		const std::string &field, const std::string &value)
+{
+	ShaderPackParamMetadata &meta = m_param_metadata[target];
+	const std::string trimmed = trim_str(value);
+
+	if (field == "type") {
+		ShaderPackUniform::Type type;
+		if (!uniform_type_from_token(lowercase(trimmed), type)) {
+			addError("parameter \"" + target + "\": invalid type \"" +
+					trimmed + "\" (expected float, int, bool, vec2, vec3 "
+					"or vec4)");
+			return false;
+		}
+		if (!meta.has_type) {
+			meta.type = type;
+			meta.has_type = true;
+		}
+		return true;
+	}
+
+	if (field == "min" || field == "max" || field == "step") {
+		float parsed;
+		if (!parse_float(trimmed, parsed)) {
+			addError("parameter \"" + target + "\": invalid " + field +
+					" \"" + trimmed + "\"");
+			return false;
+		}
+		if (field == "step" && parsed <= 0.0f) {
+			addError("parameter \"" + target +
+					"\": step must be greater than zero");
+			return false;
+		}
+		if (field == "min" && !meta.has_min) {
+			meta.min = parsed;
+			meta.has_min = true;
+		} else if (field == "max" && !meta.has_max) {
+			meta.max = parsed;
+			meta.has_max = true;
+		} else if (field == "step" && !meta.has_step) {
+			meta.step = parsed;
+			meta.has_step = true;
+		}
+		return true;
+	}
+
+	if (field == "label") {
+		if (meta.label.empty())
+			meta.label = trimmed;
+		return true;
+	}
+	if (field == "description") {
+		if (meta.description.empty())
+			meta.description = trimmed;
+		return true;
+	}
+	if (field == "enum") {
+		if (meta.enum_values.empty()) {
+			std::vector<std::string> values = split_list(trimmed);
+			if (values.empty()) {
+				addWarning("parameter \"" + target + "\": enum is empty");
+				return true;
+			}
+			meta.enum_values = std::move(values);
+		}
+		return true;
+	}
+
+	addWarning("parameter \"" + target + "\": unknown metadata key \"" +
+			field + "\"");
+	return true;
+}
+
+bool ShaderPack::parseParamMetadata(const Settings &conf)
+{
+	bool ok = true;
+	for (const std::string &key : conf.getNames()) {
+		if (!str_starts_with(key, "param."))
+			continue;
+
+		const std::string path = key.substr(6);
+		const size_t dot = path.rfind('.');
+		if (dot == std::string::npos || dot == 0 ||
+				dot + 1 >= path.size()) {
+			addWarning("unknown parameter metadata key \"" + key + "\"");
+			continue;
+		}
+		const std::string target = path.substr(0, dot);
+		const std::string field = path.substr(dot + 1);
+		if (!is_known_param_field(field)) {
+			addWarning("unknown parameter metadata key \"" + key + "\"");
+			continue;
+		}
+
+		std::string value;
+		conf.getNoEx(key, value);
+		if (!parseParamField(target, field, value))
+			ok = false;
+	}
+
+	for (const auto &entry : m_param_metadata) {
+		const ShaderPackParamMetadata &meta = entry.second;
+		if (meta.has_min && meta.has_max && meta.min > meta.max) {
+			addError("parameter \"" + entry.first +
+					"\": min is greater than max");
+			ok = false;
+		}
+	}
+	return ok;
+}
+
+bool ShaderPack::parseBuffers(const Settings &conf,
+		const std::string &pack_dir)
+{
+	(void)pack_dir;
+	static const char *const fields[] = {
+		"scale", "format", "filter", "wrap", "clear", "history"
+	};
+	bool ok = true;
+
+	for (const std::string &key : conf.getNames()) {
+		if (!str_starts_with(key, "buffer."))
+			continue;
+
+		std::string name;
+		size_t field_index = 0;
+		if (!match_key_suffix(key, "buffer.", fields,
+				sizeof(fields) / sizeof(fields[0]), name, field_index)) {
+			addWarning("unknown buffer setting \"" + key + "\"");
+			continue;
+		}
+		if (!is_safe_filename(name)) {
+			addError("invalid buffer name \"" + name + "\"");
+			ok = false;
+			continue;
+		}
+
+		std::string value;
+		conf.getNoEx(key, value);
+		ShaderPackBuffer &buffer = m_buffers[name];
+		buffer.name = name;
+		const std::string field = fields[field_index];
+
+		if (field == "scale") {
+			float parsed;
+			if (!parse_float(value, parsed) || parsed <= 0.0f ||
+					parsed > 16.0f) {
+				addError("buffer \"" + name + "\": invalid scale \"" +
+						trim_str(value) + "\" (expected 0 < scale <= 16)");
+				ok = false;
+			} else {
+				buffer.scale = parsed;
+			}
+		} else if (field == "format") {
+			if (!parse_buffer_format(value, buffer.format)) {
+				addError("buffer \"" + name + "\": invalid format \"" +
+						trim_str(value) + "\" (expected rgba8, rgba16f "
+						"or r16f)");
+				ok = false;
+			}
+		} else if (field == "filter") {
+			if (!parse_filter(value, buffer.filter)) {
+				addError("buffer \"" + name + "\": invalid filter \"" +
+						trim_str(value) + "\" (expected nearest or linear)");
+				ok = false;
+			}
+		} else if (field == "wrap") {
+			if (!parse_wrap(value, buffer.wrap)) {
+				addError("buffer \"" + name + "\": invalid wrap \"" +
+						trim_str(value) + "\" (expected clamp or repeat)");
+				ok = false;
+			}
+		} else if (field == "clear") {
+			if (!parse_bool(value, buffer.clear)) {
+				addError("buffer \"" + name + "\": invalid clear value \"" +
+						trim_str(value) + "\" (expected true or false)");
+				ok = false;
+			}
+		} else if (field == "history") {
+			if (!parse_bool(value, buffer.history)) {
+				addError("buffer \"" + name +
+						"\": invalid history value \"" + trim_str(value) +
+						"\" (expected true or false)");
+				ok = false;
+			}
+		}
+	}
+
+	for (const auto &entry : m_buffers)
+		m_report.buffers.push_back(entry.first);
+	if (!m_buffers.empty()) {
+		addUnsupported("buffer.<name>.* is parsed and stored; named render "
+				"targets are implemented in Phase 2");
+	}
+	return ok;
+}
+
+bool ShaderPack::parseTextures(const Settings &conf,
+		const std::string &pack_dir)
+{
+	static const char *const fields[] = { "file", "filter", "wrap" };
+	bool ok = true;
+
+	for (const std::string &key : conf.getNames()) {
+		if (!str_starts_with(key, "texture."))
+			continue;
+
+		std::string name;
+		size_t field_index = 0;
+		if (!match_key_suffix(key, "texture.", fields,
+				sizeof(fields) / sizeof(fields[0]), name, field_index)) {
+			addWarning("unknown texture setting \"" + key + "\"");
+			continue;
+		}
+		if (!is_safe_filename(name)) {
+			addError("invalid texture name \"" + name + "\"");
+			ok = false;
+			continue;
+		}
+
+		std::string value;
+		conf.getNoEx(key, value);
+		ShaderPackTexture &texture = m_textures[name];
+		texture.name = name;
+		const std::string field = fields[field_index];
+
+		if (field == "file") {
+			const std::string file = trim_str(value);
+			if (!is_safe_relative_path(file)) {
+				addError("texture \"" + name + "\": invalid file path \"" +
+						file + "\"");
+				ok = false;
+			} else {
+				texture.file = file;
+				const std::string path = pack_dir + DIR_DELIM + file;
+				if (!fs::PathExists(path)) {
+					addWarning("texture \"" + name +
+							"\": file \"" + file + "\" not found");
+				} else if (fs::IsDir(path)) {
+					addError("texture \"" + name + "\": file \"" + file +
+							"\" is a directory");
+					ok = false;
+				} else {
+					std::string absolute;
+					std::string error;
+					if (!resolve_pack_path(pack_dir, file, absolute,
+							error)) {
+						addError("texture \"" + name + "\": " + error);
+						ok = false;
+					}
+				}
+			}
+		} else if (field == "filter") {
+			if (!parse_filter(value, texture.filter)) {
+				addError("texture \"" + name + "\": invalid filter \"" +
+						trim_str(value) + "\" (expected nearest or linear)");
+				ok = false;
+			}
+		} else if (field == "wrap") {
+			if (!parse_wrap(value, texture.wrap)) {
+				addError("texture \"" + name + "\": invalid wrap \"" +
+						trim_str(value) + "\" (expected clamp or repeat)");
+				ok = false;
+			}
+		}
+	}
+
+	for (const auto &entry : m_textures) {
+		if (entry.second.file.empty()) {
+			addError("texture \"" + entry.first +
+					"\" is missing \"file\"");
+			ok = false;
+		}
+		m_report.textures.push_back(entry.first);
+	}
+	if (!m_textures.empty()) {
+		addUnsupported("texture.<name>.* is parsed and stored; pack textures "
+				"are bound in Wave 2");
+	}
+	return ok;
+}
+
+bool ShaderPack::parsePackUniforms(const Settings &conf)
+{
+	bool ok = true;
+
+	for (const std::string &key : conf.getNames()) {
+		if (!str_starts_with(key, "uniform."))
+			continue;
+
+		const std::string path = key.substr(8);
+		const size_t dot = path.rfind('.');
+		if (dot != std::string::npos && dot > 0 && dot + 1 < path.size()) {
+			const std::string field = path.substr(dot + 1);
+			if (is_known_param_field(field)) {
+				const std::string target = "uniform." +
+						path.substr(0, dot);
+				std::string value;
+				conf.getNoEx(key, value);
+				if (!parseParamField(target, field, value))
+					ok = false;
+				continue;
+			}
+		}
+
+		const std::string name = path;
+		if (!is_valid_identifier("u_" + name)) {
+			addError("invalid pack uniform name \"" + name + "\"");
+			ok = false;
+			continue;
+		}
+
+		std::string value;
+		conf.getNoEx(key, value);
+		std::string override_value;
+		if (g_settings->getNoEx("shader_pack_override." + m_name +
+				".uniform." + name, override_value))
+			value = override_value;
+
+		ShaderPackUniform uniform;
+		if (!parse_uniform("u_" + name, value, uniform)) {
+			addError("pack uniform \"" + name + "\": invalid value \"" +
+					value + "\"");
+			ok = false;
+			continue;
+		}
+
+		auto meta = m_param_metadata.find("uniform." + name);
+		if (meta != m_param_metadata.end() && meta->second.has_type)
+			coerce_uniform(uniform, value, meta->second.type);
+
+		m_pack_uniforms.push_back(std::move(uniform));
+		m_pack_uniform_values.push_back(value);
+		m_report.uniforms.push_back(name);
+	}
+	return ok;
+}
+
+bool ShaderPack::readShaderSource(const std::string &pack_dir,
+		const std::string &filename, const std::string &source_name,
+		std::string &out, std::string &error)
+{
+	const std::string path = pack_dir + DIR_DELIM + filename;
+	if (!fs::PathExists(path)) {
+		error = "\"" + path + "\": file not found";
+		return false;
+	}
+
+	// Resolve and validate the path before reading it, so a symlink escaping
+	// the pack directory is rejected without reading the target.
+	std::string root;
+	std::string resolve_error;
+	if (!resolve_pack_path(pack_dir, filename, root, resolve_error)) {
+		error = "cannot use \"" + path + "\": " + resolve_error;
+		return false;
+	}
+
+	// Reject oversized source files before reading them.
+	try {
+		std::error_code ec;
+		const uintmax_t file_size = std::filesystem::file_size(
+				std::filesystem::u8path(root), ec);
+		if (!ec && file_size > IncludeContext::MAX_BYTES) {
+			error = "\"" + path + "\": source exceeds " +
+					std::to_string(IncludeContext::MAX_BYTES / 1024) +
+					" KiB";
+			return false;
+		}
+	} catch (const std::exception &) {
+		// Fall back to the post-read check below.
+	}
+
+	std::string source;
+	if (!read_file(root, source)) {
+		error = "cannot read \"" + path + "\"";
+		return false;
+	}
+
+	IncludeContext ctx;
+	ctx.pack_dir = pack_dir;
+	ctx.stack.push_back(make_cycle_key(root));
+	ctx.files = 1;
+	ctx.bytes = source.size();
+	if (ctx.bytes > IncludeContext::MAX_BYTES) {
+		error = "\"" + path + "\": source exceeds " +
+				std::to_string(IncludeContext::MAX_BYTES / 1024) + " KiB";
+		return false;
+	}
+	out.clear();
+	return expand_includes_recursive(ctx, source, source_name, 0, out,
+			error);
+}
+
 bool ShaderPack::loadFromSetting(Client *client)
 {
 	std::string pack_name;
@@ -679,16 +1589,16 @@ bool ShaderPack::loadFromSetting(Client *client)
 	if (pack_name.empty())
 		return false; // disabled, do not log anything
 
+	m_name = pack_name;
+	m_report.name = pack_name;
+
 	if (pack_name == "." || pack_name == ".." ||
 			pack_name.find('/') != std::string::npos ||
 			pack_name.find('\\') != std::string::npos ||
 			pack_name.find(':') != std::string::npos) {
-		warningstream << "Shader pack: invalid name \"" << pack_name << "\""
-			<< std::endl;
+		addError("invalid name \"" + pack_name + "\"");
 		return false;
 	}
-
-	m_name = pack_name;
 
 	const std::string user_conf = porting::path_user + DIR_DELIM + "shaderpacks"
 			+ DIR_DELIM + pack_name + DIR_DELIM + "pack.conf";
@@ -704,24 +1614,87 @@ bool ShaderPack::loadFromSetting(Client *client)
 		pack_dir = porting::path_share + DIR_DELIM + "client" + DIR_DELIM
 				+ "shaderpacks" + DIR_DELIM + pack_name;
 	else {
-		warningstream << "Shader pack \"" << pack_name << "\": pack.conf not "
-			"found in " << user_conf << " or " << share_conf << std::endl;
+		addError("pack.conf not found in " + user_conf + " or " + share_conf);
 		return false;
 	}
 
 	Settings conf;
 	if (!conf.readConfigFile((pack_dir + DIR_DELIM + "pack.conf").c_str())) {
-		warningstream << "Shader pack \"" << pack_name
-			<< "\": failed to read pack.conf" << std::endl;
+		addError("failed to read pack.conf");
 		return false;
 	}
 
-	// `passes` is optional: a pack may consist of full material overrides,
-	// material hooks and/or material uniforms only.
+	// `format_version` is optional and defaults to v1. v2 keys are still
+	// accepted without it (with a warning) so a forgotten version does not
+	// silently disable all new declarations.
+	int declared_version = 1;
+	std::string version_value;
+	if (conf.getNoEx("format_version", version_value)) {
+		s32 parsed = 0;
+		if (!parse_integer(version_value, parsed) || parsed < 1 ||
+				parsed > 2) {
+			addError("unsupported format_version \"" +
+					trim_str(version_value) + "\" (expected 1 or 2)");
+			return false;
+		}
+		declared_version = parsed;
+	}
+
+	bool has_v2_keys = false;
+	for (const std::string &key : conf.getNames()) {
+		if (str_starts_with(key, "pass.") ||
+				str_starts_with(key, "buffer.") ||
+				str_starts_with(key, "texture.") ||
+				str_starts_with(key, "param.") ||
+				str_starts_with(key, "uniform.")) {
+			has_v2_keys = true;
+			break;
+		}
+	}
+	if (has_v2_keys && declared_version < 2) {
+		addWarning("uses v2 keys without format_version = 2; treating the "
+				"pack as v2");
+		declared_version = 2;
+	}
+	m_format_version = declared_version;
+	m_report.format_version = declared_version;
+
+	// Parse metadata and v2 declarations before any value that may use them.
+	if (!parseParamMetadata(conf))
+		return false;
+	if (!parseBuffers(conf, pack_dir))
+		return false;
+	if (!parseTextures(conf, pack_dir))
+		return false;
+	if (!parsePackUniforms(conf))
+		return false;
+
+	// `passes` lists the pass names in rendering order. A v2 pack may omit it
+	// and declare `pass.<name>.vertex/fragment` directly; alphabetical order
+	// is used in that case because the config has no order information.
 	std::vector<std::string> pass_names;
 	std::string passes_value;
 	if (conf.getNoEx("passes", passes_value))
 		pass_names = split_list(passes_value);
+	if (pass_names.empty()) {
+		for (const std::string &key : conf.getNames()) {
+			if (!str_starts_with(key, "pass."))
+				continue;
+			for (const char *field : { "vertex", "fragment" }) {
+				const std::string suffix = std::string(".") + field;
+				if (key.size() <= 5 + suffix.size() ||
+						key.compare(key.size() - suffix.size(),
+								suffix.size(), suffix) != 0)
+					continue;
+				std::string name = key.substr(5,
+						key.size() - 5 - suffix.size());
+				if (!name.empty() && std::find(pass_names.begin(),
+						pass_names.end(), name) == pass_names.end())
+					pass_names.push_back(std::move(name));
+			}
+		}
+		std::sort(pass_names.begin(), pass_names.end());
+	}
 
 	std::string nodes_hook_file;
 	const bool nodes_hook_configured =
@@ -782,9 +1755,13 @@ bool ShaderPack::loadFromSetting(Client *client)
 
 			const std::string uniform_name = key.substr(prefix.size());
 			if (uniform_name.empty()) {
-				warningstream << "Shader pack \"" << pack_name
-					<< "\": has an unnamed material uniform \"" << key
-					<< "\"" << std::endl;
+				addError("has an unnamed " + scope + " uniform \"" + key +
+						"\"");
+				return false;
+			}
+			if (!is_valid_identifier("u_" + uniform_name)) {
+				addError(scope + " uniform \"" + uniform_name +
+						"\": invalid name");
 				return false;
 			}
 
@@ -800,10 +1777,8 @@ bool ShaderPack::loadFromSetting(Client *client)
 
 			ShaderPackUniform uniform;
 			if (!parse_uniform("u_" + uniform_name, uniform_value, uniform)) {
-				warningstream << "Shader pack \"" << pack_name
-					<< "\": has an invalid value for uniform \""
-					<< uniform_name << "\" (" << uniform_value << ")"
-					<< std::endl;
+				addError(scope + " uniform \"" + uniform_name +
+						"\": invalid value \"" + uniform_value + "\"");
 				return false;
 			}
 			uniforms.push_back(std::move(uniform));
@@ -823,16 +1798,14 @@ bool ShaderPack::loadFromSetting(Client *client)
 	if (pass_names.empty() && !nodes_hook_configured &&
 			!objects_hook_configured && !has_material_overrides_configured &&
 			!has_material_uniforms) {
-		warningstream << "Shader pack \"" << pack_name << "\": needs "
-			"\"passes\", a material hook, a full material override or "
-			"material uniforms" << std::endl;
+		addError("needs \"passes\", a material hook, a full material "
+				"override or material uniforms");
 		return false;
 	}
 
 	IWritableShaderSource *source = client->getShaderSource();
 	if (!source) {
-		warningstream << "Shader pack \"" << pack_name
-			<< "\": shader source is not available" << std::endl;
+		addError("shader source is not available");
 		m_passes.clear();
 		return false;
 	}
@@ -841,6 +1814,7 @@ bool ShaderPack::loadFromSetting(Client *client)
 	// coerce the configured values to the type the shader expects.
 	DeclaredUniformTypes nodes_declared_uniforms;
 	DeclaredUniformTypes objects_declared_uniforms;
+	DeclaredUniformTypes pass_declared_uniforms;
 
 	// Apply and validate full material replacements before the hooks. A
 	// configured override that cannot be read or compiled is rolled back and
@@ -851,15 +1825,15 @@ bool ShaderPack::loadFromSetting(Client *client)
 			MaterialOverride &mat_override,
 			DeclaredUniformTypes &declared_uniforms) {
 		if (has_vertex && !is_safe_filename(vertex_file)) {
-			warningstream << "Shader pack \"" << pack_name << "\": invalid \""
-				<< vertex_key << "\" file name \"" << vertex_file
-				<< "\"; full material override disabled" << std::endl;
+			addWarning("invalid \"" + std::string(vertex_key) +
+					"\" file name \"" + vertex_file +
+					"\"; full material override disabled");
 			return;
 		}
 		if (has_fragment && !is_safe_filename(fragment_file)) {
-			warningstream << "Shader pack \"" << pack_name << "\": invalid \""
-				<< fragment_key << "\" file name \"" << fragment_file
-				<< "\"; full material override disabled" << std::endl;
+			addWarning("invalid \"" + std::string(fragment_key) +
+					"\" file name \"" + fragment_file +
+					"\"; full material override disabled");
 			return;
 		}
 		if (!has_vertex && !has_fragment)
@@ -887,8 +1861,8 @@ bool ShaderPack::loadFromSetting(Client *client)
 	auto load_hook = [&](const char *key, const std::string &filename,
 			MaterialHook &hook, DeclaredUniformTypes &declared_uniforms) {
 		if (!is_safe_filename(filename)) {
-			warningstream << "Shader pack \"" << pack_name << "\": invalid \""
-				<< key << "\" file name \"" << filename << "\"" << std::endl;
+			addWarning("invalid \"" + std::string(key) + "\" file name \"" +
+					filename + "\"");
 			return;
 		}
 		if (!loadMaterialHook(client, pack_dir, filename, hook,
@@ -900,9 +1874,8 @@ bool ShaderPack::loadFromSetting(Client *client)
 	// shader. Applying both would inject the hook on top of a foreign shader.
 	if (nodes_hook_configured) {
 		if (m_material_overrides[0].active) {
-			warningstream << "Shader pack \"" << pack_name << "\": "
-				"\"nodes.fragment_hook\" ignored because a full nodes shader "
-				"override is active" << std::endl;
+			addWarning("\"nodes.fragment_hook\" ignored because a full nodes "
+					"shader override is active");
 		} else {
 			load_hook("nodes.fragment_hook", nodes_hook_file,
 					m_material_hooks[0], nodes_declared_uniforms);
@@ -910,23 +1883,22 @@ bool ShaderPack::loadFromSetting(Client *client)
 	}
 	if (objects_hook_configured) {
 		if (m_material_overrides[1].active) {
-			warningstream << "Shader pack \"" << pack_name << "\": "
-				"\"objects.fragment_hook\" ignored because a full object "
-				"shader override is active" << std::endl;
+			addWarning("\"objects.fragment_hook\" ignored because a full "
+					"object shader override is active");
 		} else {
 			load_hook("objects.fragment_hook", objects_hook_file,
 					m_material_hooks[1], objects_declared_uniforms);
 		}
 	}
 
-	// Coerce the configured values to the types declared by the applied GLSL
-	// sources. Without this an integer literal such as `= 1` would use the int
-	// setter for a `uniform float` and silently stay 0, and a vec3/vec4
-	// mismatch would fail silently as well.
-	apply_declared_uniform_types(nodes_declared_uniforms, nodes_uniforms,
-			nodes_uniform_values);
-	apply_declared_uniform_types(objects_declared_uniforms, objects_uniforms,
-			objects_uniform_values);
+	// Coerce the configured values to the types configured by `param.*` or
+	// declared by the applied GLSL sources. Without this an integer literal
+	// such as `= 1` would use the int setter for a `uniform float` and
+	// silently stay 0, and a vec3/vec4 mismatch would fail silently as well.
+	apply_uniform_types(nodes_declared_uniforms, m_param_metadata, "nodes.",
+			nodes_uniforms, nodes_uniform_values);
+	apply_uniform_types(objects_declared_uniforms, m_param_metadata,
+			"objects.", objects_uniforms, objects_uniform_values);
 
 	// Install the material uniforms before the final rebuild so the material
 	// setters use the coerced types.
@@ -959,10 +1931,9 @@ bool ShaderPack::loadFromSetting(Client *client)
 		try {
 			source->rebuildShaders();
 		} catch (const std::exception &e) {
-			warningstream << "Shader pack \"" << pack_name << "\": failed to "
-				"rebuild shaders for the material overrides, hooks or "
-				"uniforms: " << e.what() << "; using the built-in shaders"
-				<< std::endl;
+			addWarning("failed to rebuild shaders for the material overrides, "
+					"hooks or uniforms: " + std::string(e.what()) +
+					"; using the built-in shaders");
 			restoreMaterialOverrides(source);
 			restoreMaterialHooks(source);
 			if (material_uniforms_active) {
@@ -972,18 +1943,16 @@ bool ShaderPack::loadFromSetting(Client *client)
 			try {
 				source->rebuildShaders();
 			} catch (const std::exception &e2) {
-				warningstream << "Shader pack \"" << pack_name << "\": failed "
-					"to restore the built-in shaders: " << e2.what()
-					<< std::endl;
+				addWarning("failed to restore the built-in shaders: " +
+						std::string(e2.what()));
 			}
 		}
 	}
 
 	if (pass_names.empty() && !hasActiveMaterialEffects() &&
 			!material_uniforms_active) {
-		warningstream << "Shader pack \"" << pack_name << "\": has no usable "
-			"passes, material override, material hook or material uniform"
-			<< std::endl;
+		addError("has no usable passes, material override, material hook or "
+				"material uniform");
 		m_passes.clear();
 		return false;
 	}
@@ -1006,30 +1975,34 @@ bool ShaderPack::loadFromSetting(Client *client)
 			try {
 				source->rebuildShaders();
 			} catch (const std::exception &e) {
-				warningstream << "Shader pack \"" << m_name << "\": failed to "
-					"disable the material overrides, hooks or uniforms: "
-					<< e.what() << std::endl;
+				addWarning("failed to disable the material overrides, hooks or "
+						"uniforms: " + std::string(e.what()));
 			}
 		}
 	};
 
 	std::vector<std::vector<ShaderPackUniform>> pass_uniforms;
 	for (const std::string &pass_name : pass_names) {
-		// These names collide with the material configuration keys, so they
-		// cannot be used for post-processing passes.
-		if (pass_name == "nodes" || pass_name == "objects" ||
-				pass_name == "passes") {
-			warningstream << "Shader pack \"" << pack_name << "\": pass name \""
-				<< pass_name << "\" is reserved for material settings"
-				<< std::endl;
+		// These names collide with the v2 namespaces and the material
+		// configuration keys, so they cannot be used for post-processing
+		// passes.
+		bool reserved = false;
+		for (const char *name : { "nodes", "objects", "passes", "buffer",
+				"texture", "uniform", "program" }) {
+			if (pass_name == name) {
+				reserved = true;
+				break;
+			}
+		}
+		if (reserved) {
+			addError("pass name \"" + pass_name + "\" is reserved for "
+					"material or format settings");
 			rollback_material_shaders();
 			m_passes.clear();
 			return false;
 		}
 		if (!is_safe_filename(pass_name)) {
-			warningstream << "Shader pack \"" << pack_name
-				<< "\": invalid pass name \"" << pass_name << "\""
-				<< std::endl;
+			addError("invalid pass name \"" + pass_name + "\"");
 			rollback_material_shaders();
 			m_passes.clear();
 			return false;
@@ -1037,13 +2010,37 @@ bool ShaderPack::loadFromSetting(Client *client)
 
 		Pass pass;
 		std::vector<ShaderPackUniform> uniforms;
-		if (!loadPass(pack_dir, pass_name, conf, pass, uniforms)) {
+		if (!loadPass(pack_dir, pass_name, conf, pass, uniforms,
+				pass_declared_uniforms)) {
 			rollback_material_shaders();
 			m_passes.clear();
 			return false;
 		}
 		m_passes.push_back(std::move(pass));
+		m_report.passes.push_back(pass_name);
 		pass_uniforms.push_back(std::move(uniforms));
+	}
+
+	// Resolve the types of pack-level uniforms from `param.*` or from any pass
+	// fragment that declares them. The union is used because the same
+	// constant should have the same type in every pass.
+	apply_uniform_types(pass_declared_uniforms, m_param_metadata, "uniform.",
+			m_pack_uniforms, m_pack_uniform_values);
+
+	// Expose pack-level constants to every pass. A pass-level uniform with the
+	// same name is more specific and wins.
+	for (std::vector<ShaderPackUniform> &uniforms : pass_uniforms) {
+		for (const ShaderPackUniform &pack_uniform : m_pack_uniforms) {
+			bool exists = false;
+			for (const ShaderPackUniform &uniform : uniforms) {
+				if (uniform.name == pack_uniform.name) {
+					exists = true;
+					break;
+				}
+			}
+			if (!exists)
+				uniforms.push_back(pack_uniform);
+		}
 	}
 
 	for (size_t i = 0; i < m_passes.size(); ++i) {
@@ -1062,13 +2059,13 @@ bool ShaderPack::loadFromSetting(Client *client)
 			pass.shader_id = source->getShader(shader_name, ShaderConstants{},
 					video::EMT_TRANSPARENT_ALPHA_CHANNEL_REF, setter.get());
 		} catch (const std::exception &e) {
-			warningstream << "Shader pack \"" << m_name << "\": failed to "
-				"compile pass \"" << pass.name << "\": " << e.what()
-				<< std::endl;
+			addError("failed to compile pass \"" + pass.name + "\": " +
+					std::string(e.what()));
 			rollback_material_shaders();
 			m_passes.clear();
 			return false;
 		}
+		m_report.compiled_variants.push_back("pass." + pass.name);
 	}
 
 	infostream << "Shader pack \"" << m_name << "\": loaded "
@@ -1093,7 +2090,18 @@ bool ShaderPack::loadFromSetting(Client *client)
 		infostream << " with a material hook";
 	if (material_uniforms_active)
 		infostream << " with material uniforms";
+	if (!m_pack_uniforms.empty())
+		infostream << " with " << m_pack_uniforms.size()
+				<< " pack uniform(s)";
 	infostream << std::endl;
+
+	if (!m_report.warnings.empty() ||
+			!m_report.unsupported.empty()) {
+		infostream << "Shader pack \"" << m_name << "\": "
+				<< m_report.warnings.size() << " warning(s), "
+				<< m_report.unsupported.size() << " unsupported feature(s)"
+				<< std::endl;
+	}
 	return true;
 }
 
@@ -1105,11 +2113,11 @@ bool ShaderPack::loadMaterialHook(Client *client, const std::string &pack_dir,
 	if (!source)
 		return false;
 
-	const std::string snippet_path = pack_dir + DIR_DELIM + filename;
 	std::string snippet;
-	if (!fs::PathExists(snippet_path) || !read_file(snippet_path, snippet)) {
-		warningstream << "Shader pack \"" << m_name << "\": cannot read \""
-			<< snippet_path << "\"; material hook disabled" << std::endl;
+	std::string read_error;
+	if (!readShaderSource(pack_dir, filename, filename, snippet,
+			read_error)) {
+		addWarning(read_error + "; material hook disabled");
 		return false;
 	}
 
@@ -1121,16 +2129,15 @@ bool ShaderPack::loadMaterialHook(Client *client, const std::string &pack_dir,
 	const std::string shader_path = getShaderPath(hook.shader_name,
 			"opengl_fragment.glsl");
 	if (shader_path.empty()) {
-		warningstream << "Shader pack \"" << m_name << "\": built-in "
-			<< hook.shader_name << " fragment shader not found; material hook "
-			"disabled" << std::endl;
+		addWarning("built-in " + hook.shader_name + " fragment shader not "
+				"found; material hook disabled");
 		return false;
 	}
 
 	std::string original;
 	if (!read_file(shader_path, original)) {
-		warningstream << "Shader pack \"" << m_name << "\": cannot read \""
-			<< shader_path << "\"; material hook disabled" << std::endl;
+		addWarning("cannot read \"" + shader_path +
+				"\"; material hook disabled");
 		return false;
 	}
 
@@ -1158,9 +2165,8 @@ bool ShaderPack::loadMaterialHook(Client *client, const std::string &pack_dir,
 
 	const size_t pos = original.find(hook.marker);
 	if (pos == std::string::npos) {
-		warningstream << "Shader pack \"" << m_name << "\": marker \""
-			<< hook.marker << "\" not found in \"" << hook.shader_name
-			<< "\"; material hook disabled" << std::endl;
+		addWarning("marker \"" + hook.marker + "\" not found in \"" +
+				hook.shader_name + "\"; material hook disabled");
 		return false;
 	}
 
@@ -1168,9 +2174,8 @@ bool ShaderPack::loadMaterialHook(Client *client, const std::string &pack_dir,
 	if (!global_uniforms.empty()) {
 		const size_t main_pos = modified.find("void main(void)");
 		if (main_pos == std::string::npos) {
-			warningstream << "Shader pack \"" << m_name << "\": cannot place "
-				"material uniforms in \"" << hook.shader_name
-				<< "\"; material hook disabled" << std::endl;
+			addWarning("cannot place material uniforms in \"" +
+					hook.shader_name + "\"; material hook disabled");
 			return false;
 		}
 		modified.insert(main_pos, global_uniforms + "\n");
@@ -1178,9 +2183,8 @@ bool ShaderPack::loadMaterialHook(Client *client, const std::string &pack_dir,
 
 	const size_t hook_pos = modified.find(hook.marker);
 	if (hook_pos == std::string::npos) {
-		warningstream << "Shader pack \"" << m_name << "\": marker \""
-			<< hook.marker << "\" not found in \"" << hook.shader_name
-			<< "\"; material hook disabled" << std::endl;
+		addWarning("marker \"" + hook.marker + "\" not found in \"" +
+				hook.shader_name + "\"; material hook disabled");
 		return false;
 	}
 	modified.replace(hook_pos, hook.marker.size(), snippet);
@@ -1200,17 +2204,16 @@ bool ShaderPack::loadMaterialHook(Client *client, const std::string &pack_dir,
 		} else {
 			source->insertSourceShader(hook.shader_name,
 					"opengl_fragment.glsl", original);
-			warningstream << "Shader pack \"" << m_name << "\": unsupported "
-				"material hook shader \"" << hook.shader_name << "\""
-				<< std::endl;
+			addWarning("unsupported material hook shader \"" +
+					hook.shader_name + "\"");
 			return false;
 		}
 	} catch (const std::exception &e) {
 		source->insertSourceShader(hook.shader_name, "opengl_fragment.glsl",
 				original);
-		warningstream << "Shader pack \"" << m_name << "\": material hook \""
-			<< filename << "\" failed to compile for \"" << hook.shader_name
-			<< "\": " << e.what() << "; using the built-in shader" << std::endl;
+		addWarning("material hook \"" + filename + "\" failed to compile for "
+				"\"" + hook.shader_name + "\": " + std::string(e.what()) +
+				"; using the built-in shader");
 		return false;
 	}
 
@@ -1218,6 +2221,8 @@ bool ShaderPack::loadMaterialHook(Client *client, const std::string &pack_dir,
 	hook.active = true;
 	for (const auto &entry : hook_declared)
 		declared_uniforms[entry.first] = entry.second;
+	m_report.compiled_variants.push_back(std::string(hook.shader_name) +
+			" hook");
 	infostream << "Shader pack \"" << m_name << "\": material hook \""
 		<< filename << "\" applied to " << hook.shader_name << std::endl;
 	return true;
@@ -1240,18 +2245,16 @@ bool ShaderPack::loadMaterialOverride(Client *client,
 	const std::string fragment_path = getShaderPath(mat_override.shader_name,
 			"opengl_fragment.glsl");
 	if (vertex_path.empty() || fragment_path.empty()) {
-		warningstream << "Shader pack \"" << m_name << "\": built-in "
-			<< mat_override.shader_name << " vertex or fragment shader not "
-			"found; full material override disabled" << std::endl;
+		addWarning("built-in " + mat_override.shader_name + " vertex or "
+				"fragment shader not found; full material override disabled");
 		return false;
 	}
 
 	std::string original_vertex, original_fragment;
 	if (!read_file(vertex_path, original_vertex) ||
 			!read_file(fragment_path, original_fragment)) {
-		warningstream << "Shader pack \"" << m_name
-			<< "\": cannot read the built-in " << mat_override.shader_name
-			<< " shader; full material override disabled" << std::endl;
+		addWarning("cannot read the built-in " + mat_override.shader_name +
+				" shader; full material override disabled");
 		return false;
 	}
 
@@ -1265,21 +2268,28 @@ bool ShaderPack::loadMaterialOverride(Client *client,
 
 	std::string vertex_source, fragment_source;
 	if (has_vertex) {
-		const std::string path = pack_dir + DIR_DELIM + vertex_file;
-		if (!fs::PathExists(path) || !read_file(path, vertex_source)) {
-			warningstream << "Shader pack \"" << m_name << "\": cannot read \""
-				<< path << "\"; full material override disabled" << std::endl;
+		std::string read_error;
+		if (!readShaderSource(pack_dir, vertex_file, vertex_file,
+				vertex_source, read_error)) {
+			addWarning(read_error + "; full material override disabled");
 			return false;
 		}
 	}
 	if (has_fragment) {
-		const std::string path = pack_dir + DIR_DELIM + fragment_file;
-		if (!fs::PathExists(path) || !read_file(path, fragment_source)) {
-			warningstream << "Shader pack \"" << m_name << "\": cannot read \""
-				<< path << "\"; full material override disabled" << std::endl;
+		std::string read_error;
+		if (!readShaderSource(pack_dir, fragment_file, fragment_file,
+				fragment_source, read_error)) {
+			addWarning(read_error + "; full material override disabled");
 			return false;
 		}
 	}
+
+	// The fragment source defines the uniforms the pack may set. Collect the
+	// declarations before inserting, but only apply them if the shader
+	// compiles.
+	DeclaredUniformTypes override_declared;
+	if (has_fragment)
+		collect_uniform_declarations(fragment_source, override_declared);
 
 	// Nothing is inserted before all files were read successfully, so an
 	// invalid pack cannot leave a half-applied override behind.
@@ -1310,106 +2320,150 @@ bool ShaderPack::loadMaterialOverride(Client *client,
 					NDT_NORMAL);
 		} else {
 			restore_original();
-			warningstream << "Shader pack \"" << m_name << "\": unsupported "
-				"full material override shader \"" << mat_override.shader_name
-				<< "\"" << std::endl;
+			addWarning("unsupported full material override shader \"" +
+					mat_override.shader_name + "\"");
 			return false;
 		}
 	} catch (const std::exception &e) {
 		restore_original();
-		warningstream << "Shader pack \"" << m_name << "\": full material "
-			"override \"" << files << "\" failed to compile for \""
-			<< mat_override.shader_name << "\": " << e.what()
-			<< "; using the built-in shader" << std::endl;
+		addWarning("full material override \"" + files + "\" failed to "
+				"compile for \"" + mat_override.shader_name + "\": " +
+				std::string(e.what()) + "; using the built-in shader");
 		return false;
 	}
 
-	// The fragment source defines the uniforms the pack may set.
-	collect_uniform_declarations(fragment_source, declared_uniforms);
+	for (const auto &entry : override_declared)
+		declared_uniforms[entry.first] = entry.second;
 
 	mat_override.original_vertex = std::move(original_vertex);
 	mat_override.original_fragment = std::move(original_fragment);
 	mat_override.has_vertex = has_vertex;
 	mat_override.has_fragment = has_fragment;
 	mat_override.active = true;
+	m_report.compiled_variants.push_back(std::string(mat_override.shader_name) +
+			" override");
 	infostream << "Shader pack \"" << m_name << "\": full material override \""
 		<< files << "\" applied to " << mat_override.shader_name << std::endl;
 	return true;
 }
 
+
 bool ShaderPack::loadPass(const std::string &pack_dir,
 		const std::string &pass_name, const Settings &conf, Pass &pass,
-		std::vector<ShaderPackUniform> &uniforms)
+		std::vector<ShaderPackUniform> &uniforms,
+		DeclaredUniformTypes &declared_uniforms)
 {
 	pass.name = pass_name;
 
-	const std::string vertex_key = pass_name + ".vertex";
-	const std::string fragment_key = pass_name + ".fragment";
-	const std::string scale_key = pass_name + ".scale";
-	const std::string inputs_key = pass_name + ".inputs";
+	// Detect the v1 `<name>.*` style even when the v2 key also exists, so the
+	// deprecation warning is emitted exactly once per pack (not once per key).
+	const std::string v1_prefix = pass_name + ".";
+	const std::string v2_prefix = "pass." + pass_name + ".";
+	for (const std::string &key : conf.getNames()) {
+		if (str_starts_with(key, v1_prefix) &&
+				!str_starts_with(key, v2_prefix)) {
+			warnDeprecatedKeys();
+			break;
+		}
+	}
+
+	// v2 keys (`pass.<name>.*`) take priority over the deprecated v1 style
+	// (`<name>.*`). both read the same values, so rendering behaviour is
+	// unchanged for existing packs.
+	auto read_field = [&](const std::string &field, std::string &value) {
+		const std::string v2_key = "pass." + pass_name + "." + field;
+		if (conf.getNoEx(v2_key, value))
+			return true;
+		const std::string v1_key = pass_name + "." + field;
+		if (conf.getNoEx(v1_key, value)) {
+			warnDeprecatedKeys();
+			return true;
+		}
+		return false;
+	};
+	auto field_exists = [&](const std::string &field) {
+		return conf.existsLocal("pass." + pass_name + "." + field) ||
+				conf.existsLocal(pass_name + "." + field);
+	};
 
 	std::string vertex_file, fragment_file;
-	if (!conf.getNoEx(vertex_key, vertex_file) || vertex_file.empty()) {
-		warningstream << "Shader pack \"" << m_name << "\": pass \"" << pass_name
-			<< "\" is missing \"" << vertex_key << "\"" << std::endl;
+	if (!read_field("vertex", vertex_file) ||
+			trim_str(vertex_file).empty()) {
+		addError("pass \"" + pass_name + "\" is missing \"pass." + pass_name +
+				".vertex\"");
 		return false;
 	}
-	if (!conf.getNoEx(fragment_key, fragment_file) || fragment_file.empty()) {
-		warningstream << "Shader pack \"" << m_name << "\": pass \"" << pass_name
-			<< "\" is missing \"" << fragment_key << "\"" << std::endl;
+	if (!read_field("fragment", fragment_file) ||
+			trim_str(fragment_file).empty()) {
+		addError("pass \"" + pass_name + "\" is missing \"pass." + pass_name +
+				".fragment\"");
 		return false;
 	}
-
 	vertex_file = trim_str(vertex_file);
 	fragment_file = trim_str(fragment_file);
 
 	if (!is_safe_filename(vertex_file) || !is_safe_filename(fragment_file)) {
-		warningstream << "Shader pack \"" << m_name << "\": pass \"" << pass_name
-			<< "\" has an invalid shader file name" << std::endl;
+		addError("pass \"" + pass_name + "\" has an invalid shader file name");
 		return false;
 	}
 
-	const std::string vertex_path = pack_dir + DIR_DELIM + vertex_file;
-	const std::string fragment_path = pack_dir + DIR_DELIM + fragment_file;
-
-	if (!fs::PathExists(vertex_path) ||
-			!read_file(vertex_path, pass.vertex_source)) {
-		warningstream << "Shader pack \"" << m_name << "\": cannot read \""
-			<< vertex_path << "\"" << std::endl;
+	std::string read_error;
+	if (!readShaderSource(pack_dir, vertex_file, vertex_file,
+			pass.vertex_source, read_error)) {
+		addError("pass \"" + pass_name + "\": " + read_error);
 		return false;
 	}
-	if (!fs::PathExists(fragment_path) ||
-			!read_file(fragment_path, pass.fragment_source)) {
-		warningstream << "Shader pack \"" << m_name << "\": cannot read \""
-			<< fragment_path << "\"" << std::endl;
+	if (!readShaderSource(pack_dir, fragment_file, fragment_file,
+			pass.fragment_source, read_error)) {
+		addError("pass \"" + pass_name + "\": " + read_error);
 		return false;
 	}
 
-	// Uniforms used by the pass are declared in its fragment shader.
+	// Uniforms used by the pass are declared in its fragment shader, after
+	// includes have been expanded.
 	DeclaredUniformTypes pass_declared;
 	collect_uniform_declarations(pass.fragment_source, pass_declared);
+	for (const auto &entry : pass_declared) {
+		auto it = declared_uniforms.find(entry.first);
+		if (it == declared_uniforms.end()) {
+			declared_uniforms[entry.first] = entry.second;
+		} else if (it->second != entry.second) {
+			// Conflicting pass-local uniforms are harmless, but a pack-level
+			// uniform must have one type in every pass.
+			bool is_pack_uniform = false;
+			for (const ShaderPackUniform &uniform : m_pack_uniforms) {
+				if (uniform.name == entry.first) {
+					is_pack_uniform = true;
+					break;
+				}
+			}
+			if (is_pack_uniform) {
+				addWarning("pack uniform \"" + entry.first + "\" is declared "
+						"with conflicting types in different pass shaders; "
+						"using the first type");
+			}
+		}
+	}
 
-	if (conf.existsLocal(scale_key)) {
+	if (field_exists("scale")) {
 		std::string scale_value;
-		conf.getNoEx(scale_key, scale_value);
+		read_field("scale", scale_value);
 		float parsed;
 		if (!parse_float(scale_value, parsed) || parsed < 0.25f ||
 				parsed > 1.0f) {
-			warningstream << "Shader pack \"" << m_name << "\": pass \""
-				<< pass_name << "\" has an invalid scale (expected 0.25..1.0)"
-				<< std::endl;
+			addError("pass \"" + pass_name + "\" has an invalid scale \"" +
+					trim_str(scale_value) + "\" (expected 0.25..1.0)");
 			return false;
 		}
 		pass.scale = parsed;
 	}
 
-	if (conf.existsLocal(inputs_key)) {
+	if (field_exists("inputs")) {
 		std::string inputs_value;
-		conf.getNoEx(inputs_key, inputs_value);
+		read_field("inputs", inputs_value);
 		std::vector<std::string> inputs = split_list(inputs_value);
 		if (inputs.empty()) {
-			warningstream << "Shader pack \"" << m_name << "\": pass \""
-				<< pass_name << "\" has an empty inputs list" << std::endl;
+			addError("pass \"" + pass_name + "\" has an empty inputs list");
 			return false;
 		}
 		for (const std::string &input : inputs) {
@@ -1420,9 +2474,8 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 			} else if (input == "depth") {
 				pass.inputs.push_back(Pass::Input::DEPTH);
 			} else {
-				warningstream << "Shader pack \"" << m_name << "\": pass \""
-					<< pass_name << "\" has unknown input \"" << input << "\""
-					<< std::endl;
+				addError("pass \"" + pass_name + "\" has unknown input \"" +
+						input + "\" (expected scene, original or depth)");
 				return false;
 			}
 		}
@@ -1430,27 +2483,229 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 		pass.inputs.push_back(Pass::Input::SCENE);
 	}
 
-	if (pass.inputs.size() > video::MATERIAL_MAX_TEXTURES) {
-		warningstream << "Shader pack \"" << m_name << "\": pass \"" << pass_name
-			<< "\" has too many inputs (maximum "
-			<< video::MATERIAL_MAX_TEXTURES << ")" << std::endl;
+	// Phase 1 only validates and stores the following fields. They are
+	// reported as unsupported until Phase 2 applies them to the pipeline.
+	if (field_exists("stage")) {
+		std::string value;
+		read_field("stage", value);
+		const std::string stage = lowercase(trim_str(value));
+		if (stage == "prepare") {
+			pass.stage = Pass::Stage::PREPARE;
+		} else if (stage == "begin") {
+			pass.stage = Pass::Stage::BEGIN;
+		} else if (stage == "deferred") {
+			pass.stage = Pass::Stage::DEFERRED;
+		} else if (stage == "composite") {
+			pass.stage = Pass::Stage::COMPOSITE;
+		} else if (stage == "final") {
+			pass.stage = Pass::Stage::FINAL;
+		} else if (stage == "end") {
+			pass.stage = Pass::Stage::END;
+		} else {
+			addError("pass \"" + pass_name + "\" has invalid stage \"" +
+					trim_str(value) + "\" (expected prepare, begin, "
+					"deferred, composite, final or end)");
+			return false;
+		}
+		addUnsupported("pass \"" + pass_name + "\".stage is parsed but not "
+				"applied until Phase 2");
+	}
+
+	if (field_exists("clear")) {
+		std::string value;
+		read_field("clear", value);
+		if (!parse_bool(value, pass.clear)) {
+			addError("pass \"" + pass_name + "\" has invalid clear value \"" +
+					trim_str(value) + "\" (expected true or false)");
+			return false;
+		}
+		addUnsupported("pass \"" + pass_name + "\".clear is parsed but not "
+				"applied until Phase 2");
+	}
+
+	if (field_exists("blend")) {
+		std::string value;
+		read_field("blend", value);
+		const std::string blend = lowercase(trim_str(value));
+		if (blend == "off") {
+			pass.blend = Pass::Blend::OFF;
+		} else if (blend == "alpha") {
+			pass.blend = Pass::Blend::ALPHA;
+		} else if (blend == "add") {
+			pass.blend = Pass::Blend::ADD;
+		} else {
+			addError("pass \"" + pass_name + "\" has invalid blend \"" +
+					trim_str(value) + "\" (expected off, alpha or add)");
+			return false;
+		}
+		addUnsupported("pass \"" + pass_name + "\".blend is parsed but not "
+				"applied until Phase 2");
+	}
+
+	if (field_exists("depth_test")) {
+		std::string value;
+		read_field("depth_test", value);
+		const std::string depth_test = lowercase(trim_str(value));
+		if (depth_test == "off") {
+			pass.depth_test = Pass::DepthTest::OFF;
+		} else if (depth_test == "less") {
+			pass.depth_test = Pass::DepthTest::LESS;
+		} else if (depth_test == "lequal") {
+			pass.depth_test = Pass::DepthTest::LEQUAL;
+		} else {
+			addError("pass \"" + pass_name + "\" has invalid depth_test \"" +
+					trim_str(value) + "\" (expected off, less or lequal)");
+			return false;
+		}
+		addUnsupported("pass \"" + pass_name + "\".depth_test is parsed but "
+				"not applied until Phase 2");
+	}
+
+	if (field_exists("depth_write")) {
+		std::string value;
+		read_field("depth_write", value);
+		if (!parse_bool(value, pass.depth_write)) {
+			addError("pass \"" + pass_name + "\" has invalid depth_write "
+					"value \"" + trim_str(value) +
+					"\" (expected true or false)");
+			return false;
+		}
+		addUnsupported("pass \"" + pass_name + "\".depth_write is parsed but "
+				"not applied until Phase 2");
+	}
+
+	if (field_exists("cull")) {
+		std::string value;
+		read_field("cull", value);
+		const std::string cull = lowercase(trim_str(value));
+		if (cull == "off") {
+			pass.cull = Pass::Cull::OFF;
+		} else if (cull == "back") {
+			pass.cull = Pass::Cull::BACK;
+		} else if (cull == "front") {
+			pass.cull = Pass::Cull::FRONT;
+		} else {
+			addError("pass \"" + pass_name + "\" has invalid cull \"" +
+					trim_str(value) + "\" (expected off, back or front)");
+			return false;
+		}
+		addUnsupported("pass \"" + pass_name + "\".cull is parsed but not "
+				"applied until Phase 2");
+	}
+
+	if (field_exists("output")) {
+		std::string value;
+		read_field("output", value);
+		std::vector<std::string> outputs = split_list(value);
+		if (outputs.empty()) {
+			addError("pass \"" + pass_name + "\" has an empty output list");
+			return false;
+		}
+		for (std::string output : outputs) {
+			if (str_starts_with(output, "buffer."))
+				output = output.substr(7);
+			if (!is_safe_filename(output)) {
+				addError("pass \"" + pass_name +
+						"\" has an invalid output buffer name \"" + output +
+						"\"");
+				return false;
+			}
+			const bool implicit = output == "color" ||
+					output == "normal" || output == "light" ||
+					output == "material" || output == "depth" ||
+					output == "shadow" || output == "history";
+			if (!implicit && m_buffers.find(output) == m_buffers.end()) {
+				addWarning("pass \"" + pass_name + "\" output references "
+						"undeclared buffer \"" + output + "\"");
+			}
+			pass.output_buffers.push_back(std::move(output));
+		}
+		addUnsupported("pass \"" + pass_name + "\".output is parsed but not "
+				"applied until Phase 2");
+	}
+
+	if (field_exists("textures")) {
+		std::string value;
+		read_field("textures", value);
+		std::vector<std::string> textures = split_list(value);
+		if (textures.empty()) {
+			addError("pass \"" + pass_name + "\" has an empty textures list");
+			return false;
+		}
+		for (const std::string &texture : textures) {
+			if (!is_safe_filename(texture)) {
+				addError("pass \"" + pass_name +
+						"\" has an invalid texture name \"" + texture +
+						"\"");
+				return false;
+			}
+			if (m_textures.find(texture) == m_textures.end()) {
+				addWarning("pass \"" + pass_name + "\" references undeclared "
+						"texture \"" + texture + "\"");
+			}
+			pass.textures.push_back(texture);
+		}
+		addUnsupported("pass \"" + pass_name + "\".textures is parsed but not "
+				"bound until Wave 2");
+	}
+
+	if (pass.inputs.size() + pass.textures.size() >
+			video::MATERIAL_MAX_TEXTURES) {
+		addError("pass \"" + pass_name + "\" uses too many texture units "
+				"(maximum " + std::to_string(video::MATERIAL_MAX_TEXTURES) +
+				")");
 		return false;
 	}
 
-	const std::string uniform_prefix = pass_name + ".uniform.";
+	// Collect pass uniforms. v2 keys win over v1 keys with the same name.
+	std::vector<std::string> uniform_names;
+	const std::string v2_uniform_prefix = "pass." + pass_name + ".uniform.";
+	const std::string v1_uniform_prefix = pass_name + ".uniform.";
 	for (const std::string &key : conf.getNames()) {
-		if (!str_starts_with(key, uniform_prefix))
+		if (!str_starts_with(key, v2_uniform_prefix))
 			continue;
-
-		std::string uniform_name = key.substr(uniform_prefix.size());
+		const std::string uniform_name = key.substr(v2_uniform_prefix.size());
 		if (uniform_name.empty()) {
-			warningstream << "Shader pack \"" << m_name << "\": pass \""
-				<< pass_name << "\" has an unnamed uniform" << std::endl;
+			addError("pass \"" + pass_name + "\" has an unnamed uniform");
+			return false;
+		}
+		if (std::find(uniform_names.begin(), uniform_names.end(),
+				uniform_name) == uniform_names.end())
+			uniform_names.push_back(uniform_name);
+	}
+	for (const std::string &key : conf.getNames()) {
+		if (!str_starts_with(key, v1_uniform_prefix))
+			continue;
+		const std::string uniform_name = key.substr(v1_uniform_prefix.size());
+		if (uniform_name.empty()) {
+			addError("pass \"" + pass_name + "\" has an unnamed uniform");
+			return false;
+		}
+		warnDeprecatedKeys();
+		if (std::find(uniform_names.begin(), uniform_names.end(),
+				uniform_name) == uniform_names.end())
+			uniform_names.push_back(uniform_name);
+	}
+
+	std::vector<std::string> raw_values;
+	for (const std::string &uniform_name : uniform_names) {
+		if (!is_valid_identifier("u_" + uniform_name)) {
+			addError("pass \"" + pass_name + "\" has invalid uniform name \"" +
+					uniform_name + "\"");
 			return false;
 		}
 
 		std::string uniform_value;
-		conf.getNoEx(key, uniform_value);
+		const std::string v2_key = v2_uniform_prefix + uniform_name;
+		const std::string v1_key = v1_uniform_prefix + uniform_name;
+		if (!conf.getNoEx(v2_key, uniform_value) &&
+				!conf.getNoEx(v1_key, uniform_value)) {
+			// The name was discovered from one of the prefixes above, so this
+			// should not happen; treat it as a malformed config.
+			addError("pass \"" + pass_name + "\" cannot read uniform \"" +
+					uniform_name + "\"");
+			return false;
+		}
 
 		std::string override_value;
 		if (g_settings->getNoEx("shader_pack_override." + m_name +
@@ -1459,17 +2714,43 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 
 		ShaderPackUniform uniform;
 		if (!parse_uniform("u_" + uniform_name, uniform_value, uniform)) {
-			warningstream << "Shader pack \"" << m_name << "\": pass \""
-				<< pass_name << "\" has an invalid value for uniform \""
-				<< uniform_name << "\" (" << uniform_value << ")" << std::endl;
+			addError("pass \"" + pass_name + "\" has invalid value \"" +
+					uniform_value + "\" for uniform \"" + uniform_name +
+					"\"");
 			return false;
 		}
-		// Match the type declared in the pass fragment shader instead of the
-		// literal, so e.g. `= 1` works for a `uniform float`.
-		auto declared = pass_declared.find("u_" + uniform_name);
-		if (declared != pass_declared.end())
-			coerce_uniform(uniform, uniform_value, declared->second);
 		uniforms.push_back(std::move(uniform));
+		raw_values.push_back(std::move(uniform_value));
+	}
+
+	// `param.*` overrides the GLSL declared type, which overrides the literal
+	// inference. This keeps `= 1` working for `uniform float`.
+	apply_uniform_types(pass_declared, m_param_metadata,
+			"pass." + pass_name + ".", uniforms, raw_values);
+
+	// Warn about unknown `pass.<name>.*` keys (typos in v2 packs). Unknown
+	// keys are ignored, not fatal.
+	static const char *const known_fields[] = {
+		"vertex", "fragment", "scale", "inputs", "stage", "clear", "blend",
+		"depth_test", "depth_write", "cull", "output", "textures"
+	};
+	const std::string key_prefix = "pass." + pass_name + ".";
+	for (const std::string &key : conf.getNames()) {
+		if (!str_starts_with(key, key_prefix))
+			continue;
+		const std::string field = key.substr(key_prefix.size());
+		if (str_starts_with(field, "uniform."))
+			continue;
+		bool known = false;
+		for (const char *name : known_fields) {
+			if (field == name) {
+				known = true;
+				break;
+			}
+		}
+		if (!known)
+			addWarning("pass \"" + pass_name + "\": unknown setting \"" +
+					key + "\"");
 	}
 
 	return true;
@@ -1555,13 +2836,17 @@ bool ShaderPack::validateMaterialVariants(IWritableShaderSource *source)
 			try {
 				(void)source->getShader(shader_name, variants[i].first,
 						variants[i].second);
+				m_report.compiled_variants.push_back(std::string(shader_name) +
+						" MATERIAL_TYPE=" +
+						std::to_string((int)variants[i].first) + " NDT=" +
+						std::to_string((int)variants[i].second));
 			} catch (const std::exception &e) {
-				warningstream << "Shader pack \"" << m_name << "\": material "
-					"shader \"" << shader_name << "\" failed to compile for "
-					"MATERIAL_TYPE=" << (int)variants[i].first << ", NDT="
-					<< (int)variants[i].second << ": " << e.what()
-					<< "; disabling its material effects and uniforms"
-					<< std::endl;
+				addWarning("material shader \"" + std::string(shader_name) +
+						"\" failed to compile for MATERIAL_TYPE=" +
+						std::to_string((int)variants[i].first) + ", NDT=" +
+						std::to_string((int)variants[i].second) + ": " +
+						std::string(e.what()) + "; disabling its material "
+						"effects and uniforms");
 				return false;
 			}
 		}

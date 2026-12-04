@@ -109,6 +109,58 @@ class GameGlobalShaderUniformSetter : public IShaderUniformSetter
 	CachedPixelShaderSetting<float>
 		m_volumetric_light_strength_pixel{"volumetricLightStrength"};
 
+	// Global per-frame uniforms exposed to shader packs.
+	// Camera/screen.
+	CachedPixelShaderSetting<float, 16> m_projection_matrix{"projectionMatrix"};
+	CachedPixelShaderSetting<float, 16> m_projection_inverse{"projectionInverse"};
+	CachedPixelShaderSetting<float, 16> m_view_matrix{"viewMatrix"};
+	CachedPixelShaderSetting<float, 16> m_model_view_inverse{"modelViewInverse"};
+	CachedPixelShaderSetting<float> m_near{"near"};
+	CachedPixelShaderSetting<float> m_far{"far"};
+	CachedPixelShaderSetting<float> m_aspect_ratio{"aspectRatio"};
+	CachedPixelShaderSetting<float> m_view_width{"viewWidth"};
+	CachedPixelShaderSetting<float> m_view_height{"viewHeight"};
+
+	// Time/weather/state.
+	CachedPixelShaderSetting<float> m_frame_time{"frameTime"};
+	CachedPixelShaderSetting<int> m_frame_counter{"frameCounter"};
+	CachedPixelShaderSetting<float> m_world_time{"worldTime"};
+	CachedPixelShaderSetting<int> m_world_day{"worldDay"};
+	CachedPixelShaderSetting<int> m_moon_phase{"moonPhase"};
+	CachedPixelShaderSetting<float> m_rain_strength{"rainStrength"};
+	CachedPixelShaderSetting<float> m_wetness{"wetness"};
+	CachedPixelShaderSetting<int> m_is_eye_in_water{"isEyeInWater"};
+	CachedPixelShaderSetting<float> m_eye_altitude{"eyeAltitude"};
+	CachedPixelShaderSetting<float> m_blindness{"blindness"};
+	CachedPixelShaderSetting<int> m_night_vision{"nightVision"};
+	CachedPixelShaderSetting<float> m_screen_brightness{"screenBrightness"};
+	CachedPixelShaderSetting<int> m_hide_gui{"hideGUI"};
+
+	// Sky/lighting.
+	CachedPixelShaderSetting<float, 3> m_sun_position{"sunPosition"};
+	CachedPixelShaderSetting<float, 3> m_moon_position{"moonPosition"};
+	CachedPixelShaderSetting<float, 3> m_shadow_light_position{"shadowLightPosition"};
+	CachedPixelShaderSetting<float, 3> m_up_position{"upPosition"};
+	CachedPixelShaderSetting<float, 3> m_sun_color{"sunColor"};
+	CachedPixelShaderSetting<float, 3> m_moon_color{"moonColor"};
+	CachedPixelShaderSetting<float, 3> m_sky_color{"skyColor"};
+	CachedPixelShaderSetting<float, 3> m_block_light_color{"blockLightColor"};
+
+	// Shadows.
+	CachedPixelShaderSetting<float, 16> m_shadow_view_proj{"shadowViewProj"};
+	CachedPixelShaderSetting<float> m_shadow_map_resolution{"shadowMapResolution"};
+	CachedPixelShaderSetting<float> m_shadow_distance{"shadowDistance"};
+	CachedPixelShaderSetting<float> m_shadow_bias{"shadowBias"};
+
+	// Previous frame.
+	CachedPixelShaderSetting<float, 3> m_previous_camera_position{"previousCameraPosition"};
+
+	GameUI *m_game_ui;
+	float m_last_animation_time = -1.0f;
+	v3f m_last_camera_position;
+	v3f m_prev_camera_position;
+	bool m_have_camera_position = false;
+
 	static constexpr std::array<const char*, 1> SETTING_CALLBACKS = {
 		"exposure_compensation",
 	};
@@ -127,9 +179,10 @@ public:
 
 	void setSky(Sky *sky) { m_sky = sky; }
 
-	GameGlobalShaderUniformSetter(Sky *sky, Game *game) :
+	GameGlobalShaderUniformSetter(Sky *sky, Game *game, GameUI *game_ui) :
 		m_sky(sky),
-		m_client(game->getClient())
+		m_client(game->getClient()),
+		m_game_ui(game_ui)
 	{
 		for (auto &name : SETTING_CALLBACKS)
 			g_settings->registerChangedCallback(name, settingsCallback, this);
@@ -254,6 +307,158 @@ public:
 			float volumetric_light_strength = lighting.volumetric_light_strength;
 			m_volumetric_light_strength_pixel.set(&volumetric_light_strength, services);
 		}
+
+		setFrameUniforms(services);
+	}
+
+	void setFrameUniforms(video::IMaterialRendererServices *services)
+	{
+		// Refresh the global uniforms once per frame for this shader.
+		// The cached setters then avoid redundant uploads within the frame.
+		const float animation_time = m_client->getAnimationTime();
+		if (animation_time == m_last_animation_time)
+			return;
+		m_last_animation_time = animation_time;
+
+		// One shared frame counter so that all shaders agree on the value.
+		static float s_last_frame_time = -1.0f;
+		static int s_frame_counter = 0;
+		if (animation_time != s_last_frame_time) {
+			s_last_frame_time = animation_time;
+			++s_frame_counter;
+		}
+
+		Camera *camera = m_client->getCamera();
+		scene::ICameraSceneNode *camera_node = camera ? camera->getCameraNode() : nullptr;
+		const v3f camera_position = camera ? camera->getPosition() : v3f();
+
+		// previousCameraPosition: the camera position of the previous frame.
+		if (!m_have_camera_position) {
+			m_prev_camera_position = camera_position;
+			m_have_camera_position = true;
+		} else {
+			m_prev_camera_position = m_last_camera_position;
+		}
+		m_last_camera_position = camera_position;
+
+		// Camera/screen matrices.
+		core::matrix4 projection;
+		core::matrix4 view;
+		if (camera_node) {
+			projection = camera_node->getProjectionMatrix();
+			view = camera_node->getViewMatrix();
+		} else {
+			projection.makeIdentity();
+			view.makeIdentity();
+		}
+		core::matrix4 projection_inverse = projection;
+		projection_inverse.makeInverse();
+		core::matrix4 model_view_inverse = view;
+		model_view_inverse.makeInverse();
+
+		m_projection_matrix.set(projection, services);
+		m_projection_inverse.set(projection_inverse, services);
+		m_view_matrix.set(view, services);
+		m_model_view_inverse.set(model_view_inverse, services);
+
+		float near_value = camera_node ? camera_node->getNearValue() : 0.1f;
+		float far_value = camera_node ? camera_node->getFarValue() : 1000.0f;
+		float aspect_ratio = camera_node ? camera_node->getAspectRatio() : 1.0f;
+		const v2u32 window_size = RenderingEngine::getWindowSize();
+		float view_width = window_size.X;
+		float view_height = window_size.Y;
+
+		m_near.set(&near_value, services);
+		m_far.set(&far_value, services);
+		m_aspect_ratio.set(&aspect_ratio, services);
+		m_view_width.set(&view_width, services);
+		m_view_height.set(&view_height, services);
+
+		// Time.
+		float frame_time = m_client->getAnimationDelta();
+		m_frame_time.set(&frame_time, services);
+		int frame_counter = s_frame_counter;
+		m_frame_counter.set(&frame_counter, services);
+
+		float world_time = m_client->getEnv().getTimeOfDayF();
+		m_world_time.set(&world_time, services);
+		int world_day = (int)m_client->getEnv().getDayCount();
+		m_world_day.set(&world_day, services);
+		int moon_phase = 0; // Luanti has no moon phase simulation.
+		m_moon_phase.set(&moon_phase, services);
+
+		// Weather/state. Luanti has no rain/wetness/blindness/night vision
+		// simulation, so these use neutral values.
+		float rain_strength = 0.0f;
+		float wetness = 0.0f;
+		m_rain_strength.set(&rain_strength, services);
+		m_wetness.set(&wetness, services);
+
+		LocalPlayer *player = m_client->getEnv().getLocalPlayer();
+		int eye_in_water = (player && player->in_liquid) ? 1 : 0;
+		float eye_altitude = camera_position.Y / BS;
+		m_is_eye_in_water.set(&eye_in_water, services);
+		m_eye_altitude.set(&eye_altitude, services);
+
+		float blindness = 0.0f;
+		int night_vision = 0;
+		float screen_brightness = 1.0f;
+		int hide_gui = (m_game_ui && !m_game_ui->getFlags().show_hud) ? 1 : 0;
+		m_blindness.set(&blindness, services);
+		m_night_vision.set(&night_vision, services);
+		m_screen_brightness.set(&screen_brightness, services);
+		m_hide_gui.set(&hide_gui, services);
+
+		// Sky/lighting.
+		v3f sun_position(0.0f, 0.0f, -1.0f);
+		v3f moon_position(0.0f, 0.0f, -1.0f);
+		video::SColorf sun_color(1.0f, 1.0f, 1.0f, 1.0f);
+		video::SColorf moon_color(0.5f, 0.57f, 0.65f, 1.0f);
+		v3f sky_color;
+		if (m_sky) {
+			sun_position = m_sky->getSunDirection();
+			moon_position = m_sky->getMoonDirection();
+			if (sun_position.getLengthSQ() > 0.0f)
+				sun_position.normalize();
+			if (moon_position.getLengthSQ() > 0.0f)
+				moon_position.normalize();
+			sun_color = m_sky->getSunColor();
+			moon_color = m_sky->getMoonColor();
+			video::SColorf sky_color_f(m_sky->getSkyColor());
+			sky_color = v3f(sky_color_f.r, sky_color_f.g, sky_color_f.b);
+		}
+		m_sun_position.set(sun_position, services);
+		m_moon_position.set(moon_position, services);
+		m_up_position.set(v3f(0.0f, 1.0f, 0.0f), services);
+		m_sun_color.set(sun_color, services);
+		m_moon_color.set(moon_color, services);
+		m_sky_color.set(sky_color, services);
+		m_block_light_color.set(v3f(1.04f, 1.04f, 1.04f), services);
+
+		// Shadow data. Keep safe defaults when shadows are unavailable.
+		core::matrix4 shadow_view_proj; // identity by default
+		v3f shadow_light_position = sun_position;
+		float shadow_map_resolution = 0.0f;
+		float shadow_distance = 0.0f;
+		float shadow_bias = 0.0f;
+		ShadowRenderer *shadow = RenderingEngine::get_shadow_renderer();
+		if (shadow && shadow->getDirectionalLightCount() > 0) {
+			DirectionalLight &light = shadow->getDirectionalLight();
+			shadow_view_proj = light.getViewProjMatrix();
+			v3f light_direction = light.getDirection();
+			if (light_direction.getLengthSQ() > 0.0f)
+				shadow_light_position = light_direction.normalize();
+			shadow_map_resolution = (float)light.getMapResolution();
+			shadow_distance = shadow->getMaxShadowFar();
+			shadow_bias = shadow->getPerspectiveBiasZ();
+		}
+		m_shadow_light_position.set(shadow_light_position, services);
+		m_shadow_view_proj.set(shadow_view_proj, services);
+		m_shadow_map_resolution.set(&shadow_map_resolution, services);
+		m_shadow_distance.set(&shadow_distance, services);
+		m_shadow_bias.set(&shadow_bias, services);
+
+		m_previous_camera_position.set(m_prev_camera_position, services);
 	}
 
 	void onSetMaterial(const video::SMaterial &material) override
@@ -278,10 +483,12 @@ class GameGlobalShaderUniformSetterFactory : public IShaderUniformSetterFactory
 {
 	Sky *m_sky = nullptr;
 	Game *m_game;
+	GameUI *m_game_ui;
 	std::vector<GameGlobalShaderUniformSetter*> created_nosky;
 public:
-	GameGlobalShaderUniformSetterFactory(Game *game) :
-		m_game(game)
+	GameGlobalShaderUniformSetterFactory(Game *game, GameUI *game_ui) :
+		m_game(game),
+		m_game_ui(game_ui)
 	{}
 
 	void setSky(Sky *sky)
@@ -297,7 +504,7 @@ public:
 	{
 		if (str_starts_with(name, "shadow/"))
 			return nullptr;
-		auto *scs = new GameGlobalShaderUniformSetter(m_sky, m_game);
+		auto *scs = new GameGlobalShaderUniformSetter(m_sky, m_game, m_game_ui);
 		if (!m_sky)
 			created_nosky.push_back(scs);
 		return scs;
@@ -950,7 +1157,7 @@ bool Game::createClient(const GameStartData &start_data)
 	shader_src->addShaderConstantSetter(
 		std::make_unique<NodeShaderConstantSetter>());
 
-	auto scsf_up = std::make_unique<GameGlobalShaderUniformSetterFactory>(this);
+	auto scsf_up = std::make_unique<GameGlobalShaderUniformSetterFactory>(this, m_game_ui.get());
 	auto* scsf = scsf_up.get();
 	shader_src->addShaderUniformSetterFactory(std::move(scsf_up));
 

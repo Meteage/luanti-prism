@@ -65,6 +65,25 @@ public:
 	void setSunriseTexture(const std::string &sunglow_texture, ITextureSource* tsrc);
 	v3f getSunDirection();
 
+	// Sun/moon body colors used by the skybox, exposed for shader packs.
+	// These mirror the values computed in Sky::render().
+	video::SColorf getSunColor() const
+	{
+		video::SColorf color(1.0f, 1.0f, 0.0f, 1.0f);
+		color.g = 0.85f + m_time_brightness * 0.5f;
+		if (color.g < 0.3f)
+			color.g = 0.3f;
+		else if (color.g > 1.0f)
+			color.g = 1.0f;
+		color.b = m_brightness > 0.0f ? m_brightness : 0.0f;
+		return color;
+	}
+
+	video::SColorf getMoonColor() const
+	{
+		return video::SColorf(0.50f, 0.57f, 0.65f, 1.0f);
+	}
+
 	void setMoonVisible(bool moon_visible) { m_moon_params.visible = moon_visible; }
 	bool getMoonVisible() const { return m_moon_params.visible; }
 	void setMoonTexture(const std::string &moon_texture,

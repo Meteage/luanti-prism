@@ -8,6 +8,13 @@ hook, constants from `pack.conf` (`nodes.uniform.*` /
 `objects.uniform.*`), or a combination of these. A full replacement takes
 precedence over a hook for the same shader.
 
+The pack format has a version 2 with namespaced `pass.*` keys, pack-level
+`uniform.*` constants, `param.*` editor metadata and `#include` support.
+Existing version 1 packs keep working; version 1 keys emit one deprecation
+warning per pack and are mapped to the version 2 model. See
+[v2 format](#v2-format). Version 2 is still the Luanti-native `pack.conf`
+format: Iris/OptiFine files are not loaded or emulated.
+
 Post-processing passes can run in two modes:
 
 - with `enable_post_processing = true`, packs run after the built-in chain
@@ -50,18 +57,26 @@ that point; you do not need to restart the engine.
 
 ## Adjusting pack parameters
 
-If the active pack declares uniforms, the shader pack page shows a
-**Parameters** action. It opens an editor with:
+If the active pack declares adjustable constants, the shader pack page shows a
+**Parameters** action. Version 2 packs can describe each control with
+`param.*` metadata; the editor then uses:
 
-- sliders for float and int uniforms,
-- checkboxes for bool uniforms,
-- text fields for vectors and other values.
+- sliders for `float` and `int` values (with `min`, `max` and `step` when
+  provided),
+- checkboxes for `bool` values,
+- dropdowns for `enum` values,
+- text fields for `vec2`, `vec3`, `vec4` and unclassified values.
+
+The editor shows `label` when present and falls back to the uniform name. A
+`description` is shown under the label when space allows and as a tooltip.
+Without metadata, the control and range are inferred from the value as before.
 
 The values in `pack.conf` are defaults. The editor stores user overrides in
 `minetest.conf`, so built-in packs can be tuned without editing read-only
 files:
 
 ```ini
+shader_pack_override.<pack>.uniform.<name> = <value>
 shader_pack_override.<pack>.nodes.<name> = <value>
 shader_pack_override.<pack>.objects.<name> = <value>
 shader_pack_override.<pack>.pass.<pass>.<name> = <value>
@@ -72,11 +87,16 @@ For example:
 ```ini
 shader_pack_override.goldenhour.nodes.warmth = 0.6
 shader_pack_override.goldenhour.pass.grade.strength = 0.7
+shader_pack_override.typed-params.uniform.strength = 0.5
 ```
 
-Changes take effect when you enter a world. **Apply** saves the values,
-**Reset** removes all overrides for the active pack and restores its
-`pack.conf` defaults.
+**Apply** validates the values before saving them. A bool must be `true` or
+`false`, an int must be a 32-bit signed integer, a float must be finite, and
+`vec2`/`vec3`/`vec4` must contain exactly 2, 3 or 4 numeric components. An
+empty value removes the override and restores the `pack.conf` default. Invalid
+values are not saved and the editor shows which parameters were rejected.
+Changes take effect when you enter a world. **Reset** removes all overrides for
+the active pack and restores its `pack.conf` defaults.
 
 ## Directory layout
 
@@ -106,6 +126,11 @@ The built-in examples are installed in
 - `terrainfull`: a full copy of the nodes shader with a warm tint.
 - `goldenhour`: a showcase pack combining a cinematic post grade, matching
   node/object rim light, and adjustable uniforms.
+- `typed-params`: a version 2 pack with typed pack-level and pass-level
+  uniforms plus `param.*` metadata for sliders, a checkbox, a dropdown and a
+  vector field.
+- `include-demo`: a version 2 pack whose two passes share
+  `lib/common.glsl` through `#include`.
 
 Copy one to `<user>/shaderpacks/` to modify it.
 
@@ -132,6 +157,27 @@ shaderpacks/terrainfull/
 ├── pack.conf
 ├── nodes.vert
 └── nodes.frag
+```
+
+`typed-params` uses version 2 pass keys and metadata-driven parameters:
+
+```
+shaderpacks/typed-params/
+├── pack.conf
+├── screen.vert
+└── grade.frag
+```
+
+`include-demo` keeps shared GLSL in a subdirectory:
+
+```
+shaderpacks/include-demo/
+├── pack.conf
+├── screen.vert
+├── warm.frag
+├── vignette.frag
+└── lib/
+    └── common.glsl
 ```
 
 ## File encoding
@@ -206,6 +252,198 @@ a blurred copy back over the sharp scene.
 Passes ping-pong between two internal textures. If passes sharing the same
 output texture request different scales, the first one wins and a warning is
 logged.
+
+## v2 format
+
+`format_version = 2` marks a pack as version 2. The key is optional. Without
+it a pack is treated as version 1, unless it uses a version 2 key; in that case
+the loader treats it as version 2 and logs a warning, so setting the key
+explicitly is recommended. When both a version 2 key and a version 1 key
+describe the same setting, the version 2 key wins. Version 1 keys keep working
+and only log a deprecation warning once per pack; they are not rejected.
+
+Version 2 builds on the same pipeline: a full-screen pass list in `passes`, the
+existing ping-pong textures, and the existing material hooks and replacements.
+Namespaced buffer, texture and stage keys are parsed and validated now, but
+they do not add render targets, bind textures or change render state yet. The
+tables below mark what is usable today and what arrives with later phases.
+
+### Version key
+
+| Key | Value | Status |
+|---|---|---|
+| `format_version` | `2` | Optional; missing means version 1, or version 2 with a warning when v2 keys are used. |
+
+### Pass keys
+
+| Key | Value | Status |
+|---|---|---|
+| `passes` | `name, name, ...` | Implemented. Shared with v1. |
+| `pass.<name>.vertex` | GLSL file | Implemented. |
+| `pass.<name>.fragment` | GLSL file | Implemented. |
+| `pass.<name>.scale` | number, `0.25` to `1.0` | Implemented. |
+| `pass.<name>.inputs` | comma-separated inputs | Implemented for `scene`, `original`, `depth`. |
+| `pass.<name>.stage` | `prepare`, `begin`, `deferred`, `composite`, `final`, `end` | Parsed only; stage ordering arrives in Phase 2. |
+| `pass.<name>.clear` | `true` / `false` | Parsed only; Phase 2. |
+| `pass.<name>.blend` | `off`, `alpha`, `add` | Parsed only; Phase 2. |
+| `pass.<name>.depth_test` | `off`, `less`, `lequal` | Parsed only; Phase 2. |
+| `pass.<name>.depth_write` | `true` / `false` | Parsed only; Phase 2. |
+| `pass.<name>.cull` | `off`, `back`, `front` | Parsed only; Phase 2. |
+| `pass.<name>.output` | `buffer.<name>` or a comma-separated list | Parsed only; named buffers arrive in Phase 2. |
+| `pass.<name>.textures` | comma-separated texture names | Parsed only; texture binding arrives in Wave 2. |
+| `pass.<name>.uniform.<name>` | constant value | Implemented. |
+
+If `passes` is omitted, pass names are collected from the
+`pass.<name>.vertex` / `pass.<name>.fragment` keys and run in alphabetical
+order, because the config file has no ordering information.
+
+`normal` and `shadow` inputs are reserved for Phase 2. They are not bound yet;
+only `scene`, `original` and `depth` work in this phase. Every pass still runs
+as a full-screen draw in `passes` order, using the existing ping-pong textures;
+`output`, `stage`, `blend`, `depth_*` and `cull` do not affect rendering yet.
+
+### Buffer and texture keys
+
+These keys are parsed and validated now. Render-target creation, history buffers
+and texture binding arrive in Phase 2 / Wave 2. Declaring them does not change
+the image today.
+
+| Key | Value |
+|---|---|
+| `buffer.<name>.scale` | number |
+| `buffer.<name>.format` | `rgba8`, `rgba16f`, `r16f`, ... |
+| `buffer.<name>.filter` | `nearest`, `linear` |
+| `buffer.<name>.wrap` | `clamp`, `repeat` |
+| `buffer.<name>.clear` | `true` / `false` |
+| `buffer.<name>.history` | `true` / `false` |
+| `texture.<name>.file` | image file inside the pack |
+| `texture.<name>.filter` | `nearest`, `linear` |
+| `texture.<name>.wrap` | `clamp`, `repeat` |
+
+Do not rely on `buffer.*` or `texture.*` in a pack that must render correctly in
+this phase. There is no MRT, G-buffer, history or package texture binding yet.
+
+### Uniforms and parameter metadata
+
+| Key | Value | Status |
+|---|---|---|
+| `uniform.<name>` | constant value | Implemented for pass shaders; exposed as `u_<name>`. |
+| `nodes.uniform.<name>` | constant value | Implemented; same as v1. |
+| `objects.uniform.<name>` | constant value | Implemented; same as v1. |
+| `pass.<name>.uniform.<name>` | constant value | Implemented. |
+| `param.uniform.<name>.*` | metadata | Implemented by the main-menu editor. |
+| `param.pass.<pass>.<name>.*` | metadata | Implemented by the main-menu editor. |
+| `param.nodes.<name>.*` | metadata | Implemented by the main-menu editor. |
+| `param.objects.<name>.*` | metadata | Implemented by the main-menu editor. |
+
+Pack-level `uniform.<name>` constants are available to pass shaders as
+`u_<name>`. They are not yet guaranteed to reach the nodes or object shader;
+use `nodes.uniform.*` / `objects.uniform.*` for material constants. User
+overrides use the global uniform scope:
+
+```ini
+uniform.wind_strength = 0.5
+
+param.uniform.wind_strength.type = float
+param.uniform.wind_strength.min = 0
+param.uniform.wind_strength.max = 2
+param.uniform.wind_strength.step = 0.05
+param.uniform.wind_strength.label = Wind strength
+param.uniform.wind_strength.description = Strength of the wind effect.
+```
+
+The metadata suffix is the same for every scope:
+
+| Suffix | Value |
+|---|---|
+| `.type` | `float`, `int`, `bool`, `vec2`, `vec3` or `vec4` |
+| `.min` | minimum slider value |
+| `.max` | maximum slider value |
+| `.step` | slider step |
+| `.label` | label shown in the editor; falls back to the uniform name |
+| `.description` | optional help text, shown under the label and as a tooltip |
+| `.enum` | comma-separated options for a dropdown |
+
+`enum` is a UI hint only. The value is still parsed according to `type` (or the
+GLSL declaration / literal when `type` is absent). If `min`, `max` or `step`
+are absent, the editor keeps its previous heuristic ranges. Unknown metadata
+keys log a warning and do not reject the pack. The Apply button validates
+values before saving them: bool must be `true` or `false`, int must be a 32-bit
+signed integer, float must be finite, and vectors must contain exactly 2, 3 or
+4 numeric components. An empty value removes the override.
+
+For pack-level uniforms, the shorthand `uniform.<name>.<field>` is also
+accepted (for example `uniform.wind_strength.type = float`). The `param.*` form
+is preferred for new packs; it cannot be mistaken for a uniform value.
+
+### Reserved pass names
+
+`nodes`, `objects`, `passes`, `buffer`, `texture`, `uniform` and `program` are
+reserved and cannot be used as pass names. `program.<category>.*` (for example
+`program.terrain.*`) is planned for later phases and is not parsed or usable
+yet; use `nodes.*` / `objects.*` for material effects in this phase.
+
+### #include
+
+Pass shaders, material hook snippets and full replacement vertex/fragment files
+may include files from the pack:
+
+```glsl
+#include "lib/common.glsl"
+```
+
+- The path is relative to the pack directory, so `lib/common.glsl` is written
+  exactly that way.
+- Only relative paths inside the pack are allowed. `..`, absolute paths, drive
+  letters, backslashes and symlink escapes are rejected.
+- Recursion depth is limited to 16, the number of included files to 64 and the
+  total included size to 1 MB. Cyclic includes are an error.
+- Includes are expanded before uniform declarations are scanned and before the
+  source is inserted, so a uniform declared in an included file behaves like
+  one declared in the shader.
+- The loader inserts `#line` markers where possible so compile errors point at
+  the original file and line.
+- A path outside the pack, a missing file, a cycle or a limit violation is
+  reported as an error.
+
+The `include-demo` example uses one shared `lib/common.glsl` from both of its
+passes.
+
+### Migrating from v1
+
+Version 1 packs do not need to change. To migrate a pack, add
+`format_version = 2` and rename pass keys:
+
+```ini
+# version 1
+passes = grade
+grade.vertex = screen.vert
+grade.fragment = grade.frag
+grade.scale = 1.0
+grade.inputs = scene
+grade.uniform.strength = 0.85
+```
+
+```ini
+# version 2
+format_version = 2
+passes = grade
+pass.grade.vertex = screen.vert
+pass.grade.fragment = grade.frag
+pass.grade.scale = 1.0
+pass.grade.inputs = scene
+pass.grade.uniform.strength = 0.85
+```
+
+- `nodes.*`, `objects.*`, `nodes.uniform.*` and `objects.uniform.*` keep their
+  names. Material hooks and full replacements do not need to be renamed.
+- Version 1 pass keys still work when the version 2 key is absent. Reading a
+  version 1 key logs one deprecation warning per pack; it never rejects the
+  pack.
+- The version 1 `<pass>.uniform.<name>` override key
+  `shader_pack_override.<pack>.pass.<pass>.<name>` is unchanged.
+- New pack-level constants use `uniform.<name>` and the
+  `shader_pack_override.<pack>.uniform.<name>` override key.
 
 ## Full material replacement
 
@@ -468,6 +706,10 @@ The engine sets these uniforms for every pass:
 - `cameraPosition` (`vec3`): camera position in the world.
 - `dayLight` (`vec3`): current daylight color.
 
+Version 2 pack-level `uniform.<name>` constants are also available to pass
+shaders as `u_<name>`. Pass-scoped `pass.<name>.uniform.<name>` constants work
+the same way as version 1 `<pass>.uniform.<name>` constants.
+
 The scene input texture is bound to `texture0`, the second input to
 `texture1`, and so on.
 
@@ -530,8 +772,10 @@ void main(void)
 - Make sure `pack.conf` exists in one of the two lookup paths and that the
   pack name matches the directory name.
 - Every pass needs `.vertex` and `.fragment` entries pointing at files that
-  exist in the pack directory. Full replacements use `nodes.vertex` /
-  `nodes.fragment` and `objects.vertex` / `objects.fragment` instead.
+  exist in the pack directory. Version 2 uses `pass.<name>.vertex` /
+  `pass.<name>.fragment`; version 1 uses `<pass>.vertex` / `<pass>.fragment`.
+  Full replacements use `nodes.vertex` / `nodes.fragment` and `objects.vertex`
+  / `objects.fragment` instead.
 - A pack without `passes` needs a working full material replacement, a
   material hook, or at least one material uniform; otherwise it is rejected.
 - If a full material replacement or material hook fails at load time or during
@@ -552,6 +796,19 @@ void main(void)
   the shader (or is optimized out). Check the `u_<name>` spelling and that the
   value changed before the last world entry. Invalid or empty material uniform
   values reject the pack with a warning.
+- A version 2 pack with both `pass.grade.fragment` and `grade.fragment` uses the
+  version 2 key. A version 1 key that is still read only logs a deprecation
+  warning once; it is not an error.
+- `pass.<name>.stage`, `clear`, `blend`, `depth_test`, `depth_write`, `cull`,
+  `output` and `textures`, plus `buffer.*` and `texture.*`, are accepted and
+  validated but do not change rendering in this phase. If a pack depends on
+  them, it will not look as intended until Phase 2 / Wave 2.
+- An `#include` path must be relative to the pack directory. A leading `/`, a
+  drive letter, a backslash, `..`, a missing file or a cycle is an error. Large
+  include trees are rejected after 16 levels, 64 files or 1 MB.
+- Parameter metadata only affects the editor. If a value looks wrong in the
+  shader, check the declared uniform type and the `u_<name>` name; an invalid
+  value or a metadata type mismatch can also make Apply report the parameter.
 - Shader compile errors are reported in the log (`debug.txt`) as warnings; an
   invalid pass makes the pack ignored and the normal pipeline is used.
 - Invalid values, unknown inputs, missing files and out-of-range scales also

@@ -49,6 +49,103 @@ struct ShaderPackUniform
 /// Used to coerce configured values to the type the shader actually expects.
 using DeclaredUniformTypes = std::map<std::string, ShaderPackUniform::Type>;
 
+/// Texture filter modes accepted by `buffer.<name>.filter` and
+/// `texture.<name>.filter`.
+enum class ShaderPackFilter { NEAREST, LINEAR };
+
+/// Texture wrap modes accepted by `buffer.<name>.wrap` and
+/// `texture.<name>.wrap`.
+enum class ShaderPackWrap { CLAMP, REPEAT };
+
+/// Color formats accepted by `buffer.<name>.format`. Only stored and validated
+/// in Phase 1; named render targets are created in Phase 2.
+enum class ShaderPackBufferFormat {
+	RGBA8,
+	RGBA16F,
+	R16F,
+	R8,
+	RG8,
+	RGB8,
+	RGBA16,
+	RGBA32F,
+	R32F,
+};
+
+/// A `buffer.<name>.*` declaration. Parsed and validated in Phase 1, used by
+/// the renderer in Phase 2.
+struct ShaderPackBuffer
+{
+	std::string name;
+	float scale = 1.0f;
+	ShaderPackBufferFormat format = ShaderPackBufferFormat::RGBA8;
+	ShaderPackFilter filter = ShaderPackFilter::LINEAR;
+	ShaderPackWrap wrap = ShaderPackWrap::CLAMP;
+	bool clear = false;
+	bool history = false;
+};
+
+/// A `texture.<name>.*` declaration. Parsed and validated in Phase 1, bound to
+/// shaders in Wave 2.
+struct ShaderPackTexture
+{
+	std::string name;
+	std::string file;
+	ShaderPackFilter filter = ShaderPackFilter::LINEAR;
+	ShaderPackWrap wrap = ShaderPackWrap::CLAMP;
+};
+
+/// UI-only metadata from `param.<scope>.<name>.*`.
+struct ShaderPackParamMetadata
+{
+	bool has_type = false;
+	ShaderPackUniform::Type type = ShaderPackUniform::Type::FLOAT;
+	bool has_min = false;
+	float min = 0.0f;
+	bool has_max = false;
+	float max = 0.0f;
+	bool has_step = false;
+	float step = 0.0f;
+	std::string label;
+	std::string description;
+	std::vector<std::string> enum_values;
+};
+
+using ShaderPackParamMetadataMap =
+		std::map<std::string, ShaderPackParamMetadata>;
+
+/**
+ * Structured result of a pack load attempt.
+ *
+ * The report is intentionally independent from logging and rendering so the
+ * main menu, the future `--validate-shader-pack` CLI and unit tests can consume
+ * it without parsing `debug.txt`.
+ */
+struct ShaderPackReport
+{
+	/// Pack directory name from the `shader_pack` setting.
+	std::string name;
+	/// Declared `format_version` (1 when the key is absent).
+	int format_version = 1;
+	/// Fatal problems that prevented the pack from loading.
+	std::vector<std::string> errors;
+	/// Non-fatal problems (a hook was disabled, a variant failed, ...).
+	std::vector<std::string> warnings;
+	/// Features that were parsed and stored but are not active yet.
+	std::vector<std::string> unsupported;
+	/// Names of the passes that were parsed.
+	std::vector<std::string> passes;
+	/// Names of the named buffers that were parsed.
+	std::vector<std::string> buffers;
+	/// Names of the pack textures that were parsed.
+	std::vector<std::string> textures;
+	/// Names of the pack-level uniforms that were parsed.
+	std::vector<std::string> uniforms;
+	/// Shader variants that compiled successfully.
+	std::vector<std::string> compiled_variants;
+
+	bool valid() const { return errors.empty(); }
+};
+
 /**
  * Process-global material uniforms configured by the active shader pack.
  *
@@ -109,6 +206,30 @@ public:
 	ShaderPack(const ShaderPack &) = delete;
 	ShaderPack &operator=(const ShaderPack &) = delete;
 
+	/// Structured load result. The report is also available for rejected packs
+	/// through getLastReport().
+	const ShaderPackReport &getReport() const { return m_report; }
+
+	/// Parsed `buffer.<name>.*` declarations, keyed by name.
+	const std::map<std::string, ShaderPackBuffer> &getBuffers() const
+	{ return m_buffers; }
+
+	/// Parsed `texture.<name>.*` declarations, keyed by name.
+	const std::map<std::string, ShaderPackTexture> &getTextures() const
+	{ return m_textures; }
+
+	/// Parsed `param.*` metadata, keyed by the uniform scope (for example
+	/// `uniform.wind_strength`, `pass.grade.strength` or `nodes.warmth`).
+	const ShaderPackParamMetadataMap &getParamMetadata() const
+	{ return m_param_metadata; }
+
+	/// Parsed pack-level `uniform.<name>` constants (GLSL names are `u_*`).
+	const std::vector<ShaderPackUniform> &getPackUniforms() const
+	{ return m_pack_uniforms; }
+
+	/// Declared `format_version` (1 if the key is absent).
+	int getFormatVersion() const { return m_format_version; }
+
 	/// Whether the pack contains any post-processing passes. A material-only
 	/// pack returns false even though it is valid and may have modified the
 	/// nodes and/or object shader.
@@ -166,6 +287,13 @@ private:
 	{
 		enum class Input { SCENE, ORIGINAL, DEPTH };
 
+		// Phase 1 parses and stores these fields; Phase 2 applies them to the
+		// render pipeline. The defaults match the pre-v2 behaviour.
+		enum class Stage { PREPARE, BEGIN, DEFERRED, COMPOSITE, FINAL, END };
+		enum class Blend { OFF, ALPHA, ADD };
+		enum class DepthTest { OFF, LESS, LEQUAL };
+		enum class Cull { OFF, BACK, FRONT };
+
 		std::string name;
 		// SCENE is the previous pass output (or the built-in final image for
 		// the first pass); ORIGINAL is always the built-in final image.
@@ -174,6 +302,15 @@ private:
 		std::string vertex_source;
 		std::string fragment_source;
 		u32 shader_id = 0;
+
+		Stage stage = Stage::COMPOSITE;
+		bool clear = true;
+		Blend blend = Blend::OFF;
+		DepthTest depth_test = DepthTest::LEQUAL;
+		bool depth_write = true;
+		Cull cull = Cull::OFF;
+		std::vector<std::string> output_buffers;
+		std::vector<std::string> textures;
 	};
 
 	// A fragment hook injected into one of the built-in material shaders.
@@ -202,6 +339,25 @@ private:
 
 	ShaderPack() = default;
 
+	// Report/logging helpers. All warnings and errors of a load attempt end up
+	// in m_report; errors additionally make the pack invalid.
+	void addWarning(const std::string &message);
+	void addError(const std::string &message);
+	void addUnsupported(const std::string &message);
+	void warnDeprecatedKeys();
+
+	bool parseParamMetadata(const Settings &conf);
+	bool parseParamField(const std::string &target, const std::string &field,
+			const std::string &value);
+	bool parseBuffers(const Settings &conf, const std::string &pack_dir);
+	bool parseTextures(const Settings &conf, const std::string &pack_dir);
+	bool parsePackUniforms(const Settings &conf);
+
+	/// Read a shader source file and expand its `#include` directives.
+	bool readShaderSource(const std::string &pack_dir,
+			const std::string &filename, const std::string &source_name,
+			std::string &out, std::string &error);
+
 	bool loadFromSetting(Client *client);
 	bool loadMaterialHook(Client *client, const std::string &pack_dir,
 			const std::string &filename, MaterialHook &hook,
@@ -213,7 +369,8 @@ private:
 			DeclaredUniformTypes &declared_uniforms);
 	bool loadPass(const std::string &pack_dir, const std::string &pass_name,
 			const Settings &conf, Pass &pass,
-			std::vector<ShaderPackUniform> &uniforms);
+			std::vector<ShaderPackUniform> &uniforms,
+			DeclaredUniformTypes &declared_uniforms);
 	/**
 	 * Compile a curated set of material variants of the applied hooks and
 	 * overrides. A failing variant disables the material effects of the
@@ -227,7 +384,18 @@ private:
 	std::string m_name;
 	bool m_defer_rebuild = false;
 	bool m_active = true;
+	int m_format_version = 1;
+	bool m_v1_keys_warned = false;
 	std::vector<Pass> m_passes;
+	// Parsed v2 declarations. Buffers/textures are stored for Phase 2/Wave 2.
+	std::map<std::string, ShaderPackBuffer> m_buffers;
+	std::map<std::string, ShaderPackTexture> m_textures;
+	// Pack-level `uniform.<name>` constants exposed as `u_<name>` to passes.
+	std::vector<ShaderPackUniform> m_pack_uniforms;
+	// Raw configured values aligned with m_pack_uniforms.
+	std::vector<std::string> m_pack_uniform_values;
+	ShaderPackParamMetadataMap m_param_metadata;
+	ShaderPackReport m_report;
 	// Supported material hooks. Both snippets share a single shader rebuild.
 	std::array<MaterialHook, 2> m_material_hooks = {{
 		{"nodes_shader", "// SHADERPACK_NODES_HOOK"},
@@ -252,6 +420,14 @@ void preload(Client *client);
 
 /// The pack loaded by preload(), or nullptr if none is active.
 ShaderPack *getPreloaded();
+
+/**
+ * Structured report of the most recent ShaderPack::load() call.
+ *
+ * Unlike ShaderPack::getReport(), this is also available when loading failed,
+ * which is what the main-menu validation UI and the future CLI will consume.
+ */
+const ShaderPackReport &getLastReport();
 
 /**
  * Disable the pack loaded by preload() after a failed shader rebuild.
