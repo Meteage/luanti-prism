@@ -739,7 +739,7 @@ keeps MSAA/SSAA enabled and does not request the scene G-buffer.
 | `blur_v` | `buffer.bloom1` | `buffer.bloom2` (scale 0.25) | Vertical pass with the same quality-scaled kernel. |
 | `composite` | `original, depth, buffer.ao_blur, buffer.bloom2` | `buffer.graded` (scale 1.0) | AO, atmospheric haze toward `skyColor`, bloom, rain desaturation, exposure, filmic shoulder, contrast, saturation, split-tone warmth, vignette and one-step dither. |
 | `cloud_layer` | `depth` | `buffer.cloud` (scale 0.5) | Raymarches one cloud slab with a 3D value-noise density field and a short sun-ward light march. Renders at half resolution. |
-| `cloud_composite` | `buffer.graded, buffer.cloud` | screen | Upsamples the cloud layer and composites it over the graded scene. |
+| `cloud_composite` | `buffer.graded, buffer.cloud, depth` | screen | Adds a sun disc/glow on sky pixels, then upsamples and composites the cloud layer over the graded scene. |
 
 Parameters are grouped in the main-menu editor: `ao_strength`, `ao_radius`,
 `ao_bias`, `bloom_threshold`, `bloom_strength`, `bloom_radius`, `exposure`,
