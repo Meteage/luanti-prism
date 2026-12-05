@@ -72,7 +72,10 @@ static int parse_shader_pack_quality(const std::string &value)
 
 class GameGlobalShaderUniformSetter : public IShaderUniformSetter
 {
-	Sky *m_sky;
+	// Shared slot owned by the factory. Shader callbacks can be destroyed and
+	// recreated at any time (for example by a content or shader-pack rebuild),
+	// so a setter must not keep a raw pointer to another setter.
+	std::shared_ptr<Sky*> m_sky;
 	Client *m_client;
 
 	CachedVertexShaderSetting<float> m_animation_timer_vertex{"animationTimer"};
@@ -202,10 +205,9 @@ public:
 		reinterpret_cast<GameGlobalShaderUniformSetter*>(userdata)->onSettingsChange(name);
 	}
 
-	void setSky(Sky *sky) { m_sky = sky; }
-
-	GameGlobalShaderUniformSetter(Sky *sky, Game *game, GameUI *game_ui) :
-		m_sky(sky),
+	GameGlobalShaderUniformSetter(std::shared_ptr<Sky*> sky, Game *game,
+			GameUI *game_ui) :
+		m_sky(std::move(sky)),
 		m_client(game->getClient()),
 		m_game_ui(game_ui)
 	{
@@ -224,6 +226,8 @@ public:
 	{
 		g_settings->deregisterAllChangedCallbacks(this);
 	}
+
+	Sky *getSky() const { return m_sky ? *m_sky : nullptr; }
 
 	void onSetUniforms(video::IMaterialRendererServices *services) override
 	{
@@ -291,21 +295,22 @@ public:
 		float saturation = lighting.saturation;
 		m_saturation_pixel.set(&saturation, services);
 
-		if (m_volumetric_light_enabled) {
+		Sky *sky = getSky();
+		if (m_volumetric_light_enabled && sky) {
 			// Map directional light to screen space
 			auto camera_node = m_client->getCamera()->getCameraNode();
 			core::matrix4 transform = camera_node->getProjectionMatrix();
 			transform *= camera_node->getViewMatrix();
 
-			if (m_sky->getSunVisible()) {
+			if (sky->getSunVisible()) {
 				v3f sun_position = camera_node->getAbsolutePosition() +
-						10000.f * m_sky->getSunDirection();
+						10000.f * sky->getSunDirection();
 				transform.transformVect(sun_position);
 				sun_position.normalize();
 
 				m_sun_position_pixel.set(sun_position, services);
 
-				float sun_brightness = core::clamp(107.143f * m_sky->getSunDirection().Y, 0.f, 1.f);
+				float sun_brightness = core::clamp(107.143f * sky->getSunDirection().Y, 0.f, 1.f);
 				m_sun_brightness_pixel.set(&sun_brightness, services);
 			} else {
 				m_sun_position_pixel.set(v3f(0.f, 0.f, -1.f), services);
@@ -314,15 +319,15 @@ public:
 				m_sun_brightness_pixel.set(&sun_brightness, services);
 			}
 
-			if (m_sky->getMoonVisible()) {
+			if (sky->getMoonVisible()) {
 				v3f moon_position = camera_node->getAbsolutePosition() +
-						10000.f * m_sky->getMoonDirection();
+						10000.f * sky->getMoonDirection();
 				transform.transformVect(moon_position);
 				moon_position.normalize();
 
 				m_moon_position_pixel.set(moon_position, services);
 
-				float moon_brightness = core::clamp(107.143f * m_sky->getMoonDirection().Y, 0.f, 1.f);
+				float moon_brightness = core::clamp(107.143f * sky->getMoonDirection().Y, 0.f, 1.f);
 				m_moon_brightness_pixel.set(&moon_brightness, services);
 			} else {
 				m_moon_position_pixel.set(v3f(0.f, 0.f, -1.f), services);
@@ -471,16 +476,16 @@ public:
 		video::SColorf sun_color(1.0f, 1.0f, 1.0f, 1.0f);
 		video::SColorf moon_color(0.5f, 0.57f, 0.65f, 1.0f);
 		v3f sky_color;
-		if (m_sky) {
-			sun_position = m_sky->getSunDirection();
-			moon_position = m_sky->getMoonDirection();
+		if (Sky *sky = getSky()) {
+			sun_position = sky->getSunDirection();
+			moon_position = sky->getMoonDirection();
 			if (sun_position.getLengthSQ() > 0.0f)
 				sun_position.normalize();
 			if (moon_position.getLengthSQ() > 0.0f)
 				moon_position.normalize();
-			sun_color = m_sky->getSunColor();
-			moon_color = m_sky->getMoonColor();
-			video::SColorf sky_color_f(m_sky->getSkyColor());
+			sun_color = sky->getSunColor();
+			moon_color = sky->getMoonColor();
+			video::SColorf sky_color_f(sky->getSkyColor());
 			sky_color = v3f(sky_color_f.r, sky_color_f.g, sky_color_f.b);
 		}
 		m_sun_position.set(sun_position, services);
@@ -540,10 +545,12 @@ public:
 
 class GameGlobalShaderUniformSetterFactory : public IShaderUniformSetterFactory
 {
-	Sky *m_sky = nullptr;
+	// Shared by all created setters. The setter objects themselves can be
+	// destroyed and recreated during shader rebuilds, so the factory must not
+	// keep raw pointers to them. Updating this slot reaches every live setter.
+	std::shared_ptr<Sky*> m_sky = std::make_shared<Sky*>(nullptr);
 	Game *m_game;
 	GameUI *m_game_ui;
-	std::vector<GameGlobalShaderUniformSetter*> created_nosky;
 public:
 	GameGlobalShaderUniformSetterFactory(Game *game, GameUI *game_ui) :
 		m_game(game),
@@ -552,21 +559,14 @@ public:
 
 	void setSky(Sky *sky)
 	{
-		m_sky = sky;
-		for (GameGlobalShaderUniformSetter *ggscs : created_nosky) {
-			ggscs->setSky(m_sky);
-		}
-		created_nosky.clear();
+		*m_sky = sky;
 	}
 
 	virtual IShaderUniformSetter* create(const std::string &name)
 	{
 		if (str_starts_with(name, "shadow/"))
 			return nullptr;
-		auto *scs = new GameGlobalShaderUniformSetter(m_sky, m_game, m_game_ui);
-		if (!m_sky)
-			created_nosky.push_back(scs);
-		return scs;
+		return new GameGlobalShaderUniformSetter(m_sky, m_game, m_game_ui);
 	}
 };
 
