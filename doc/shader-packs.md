@@ -154,7 +154,7 @@ hardware:
 
 `ssao` and `vista` have no AO sample-count parameter; their counts are selected
 only by the tier. `vista` runs its AO and clouds at half resolution and bloom
-at quarter resolution, so even the high tier stays an eight-pass chain rather
+at quarter resolution, so even the high tier stays a nine-pass chain rather
 than a full-resolution multi-effect stack.
 For `ssr` and `motion-blur`, `steps` / `samples` remain lower user-selected
 maxima, so a pack override such as
@@ -245,7 +245,7 @@ The advanced examples, their cost and limitations at a glance:
 | `taa` | none | 2 full-res passes, full-res history | 3x3/3x3/5x5 clamp and blend scaling | Temporal smoothing, not jittered TAA antialiasing; can ghost |
 | `bloom` | none | 4 passes, 1/2 and 1/4-res buffers | fixed pass count | LDR threshold/blur, not physical glare |
 | `dof` | none | 2 passes, 1/2-res blur | fixed tap count | Single focus distance, no autofocus or true bokeh |
-| `vista` | none | 8 passes, 1/2-res AO/clouds, 1/4-res bloom | 4/8/12 AO samples, 1/3/5 bloom rings, 8/12/18 cloud steps | Depth-only AO and a single volumetric cloud layer; no terrain cloud shadows |
+| `vista` | none | 9 passes, 1/2-res AO/clouds, 1/4-res bloom | 4/8/12 AO samples, 1/3/5 bloom rings, 8/12/18 cloud steps | Depth-only AO and a single volumetric cloud layer; no terrain cloud shadows |
 
 Copy one to `<user>/shaderpacks/` to modify it.
 
@@ -737,16 +737,18 @@ keeps MSAA/SSAA enabled and does not request the scene G-buffer.
 | `extract` | `original` | `buffer.bright` (scale 0.5) | Soft-knee luminance threshold for bloom. `original` is used because the AO passes wrote named buffers. |
 | `blur_h` | `buffer.bright` | `buffer.bloom1` (scale 0.25) | Separable Gaussian; the quality tier selects the tap count (1/3/5 rings). |
 | `blur_v` | `buffer.bloom1` | `buffer.bloom2` (scale 0.25) | Vertical pass with the same quality-scaled kernel. |
-| `composite` | `original, depth, buffer.ao_blur, buffer.bloom2` | `buffer.graded` (scale 1.0) | AO, atmospheric haze toward `skyColor`, bloom, rain desaturation, exposure, filmic shoulder, contrast, saturation, split-tone warmth, vignette and one-step dither. |
-| `cloud_layer` | `depth` | `buffer.cloud` (scale 0.5) | Raymarches one cloud slab with a 3D value-noise density field and a short sun-ward light march. Renders at half resolution. |
-| `cloud_composite` | `buffer.graded, buffer.cloud, depth` | screen | Adds a sun disc/glow on sky pixels, then upsamples and composites the cloud layer over the graded scene. |
+| `composite` | `original, depth, buffer.ao_blur, buffer.bloom2` | `buffer.graded` (scale 1.0) | AO, optional haze (only when engine fog is off), bloom, rain desaturation, exposure, filmic shoulder, contrast, saturation, split-tone warmth, vignette and one-step dither. |
+| `cloud_layer` | `depth` | `buffer.cloud` (scale 0.5) | Raymarches one cloud slab with a 3D value-noise density field and a short sun-ward light march. Renders at half resolution and fades out at `cloud_max_distance`. |
+| `cloud_blur` | `buffer.cloud` | `buffer.cloud_blur` (scale 0.5) | 3x3 blur of cloud color/alpha; removes isolated grazing-angle samples before upscaling. |
+| `cloud_composite` | `buffer.graded, buffer.cloud_blur, depth` | screen | Adds a sun disc/glow on sky pixels, then upsamples and composites the cloud layer over the graded scene. |
 
 Parameters are grouped in the main-menu editor: `ao_strength`, `ao_radius`,
 `ao_bias`, `bloom_threshold`, `bloom_strength`, `bloom_radius`, `exposure`,
 `contrast`, `saturation`, `warmth`, `filmic`, `vignette`, `haze_strength`,
 `haze_density` and the cloud parameters (`cloud_altitude`, `cloud_thickness`,
 `cloud_coverage`, `cloud_density`, `cloud_extinction`, `cloud_brightness`,
-`cloud_light_absorption`, `cloud_noise_scale`, `cloud_speed`).
+`cloud_light_absorption`, `cloud_noise_scale`, `cloud_speed`,
+`cloud_max_distance`).
 
 Quality tiers:
 
@@ -758,19 +760,23 @@ Limitations: the ambient occlusion is depth-only, so it is an approximation of
 the `ssao` pack: normal reconstruction rejects sky-adjacent axes, but thin
 geometry and very grazing surfaces can still show halos; the depth-aware blur
 keeps this small. Bloom is LDR threshold-and-blur, not physical glare, and the
-1/4-resolution buffers can look soft on very large displays. The haze uses the
-current `skyColor`, so weather/time changes also change the distant tint. The
-filmic shoulder is a soft highlight curve, not a full HDR tone mapper; it works
-with the built-in tone mapping both on and off, but avoid stacking it with a
-second strong filmic grade.
+1/4-resolution buffers can look soft on very large displays. The engine's
+material fog is already present in `original`, so the optional distance haze is
+skipped whenever `fogDistance > 0`; it only runs when the game has fog disabled.
+The filmic shoulder is a soft highlight curve, not a full HDR tone mapper; it
+works with the built-in tone mapping both on and off, but avoid stacking it with
+a second strong filmic grade.
 
 Vista replaces Luanti's box cloud mesh with a volumetric raymarched layer.
 `program.clouds.fragment` is a fragment-only override that discards the engine
 cloud mesh, so the old box faces never reach the scene. `cloud_layer` intersects
 the camera ray with a slab at `cloud_altitude` + `cloud_thickness`, marches 3D
 value noise at 8/12/18 steps depending on the quality tier, and lights each
-sample with 2/3/4 steps toward the sun. The result is stored at half resolution
-and composited by `cloud_composite`. This is a single cloud layer, not a full
+sample with 2/3/4 steps toward the sun. The result is stored at half resolution,
+blurred once to remove grazing-angle samples, and composited by
+`cloud_composite`. The layer fades out at `cloud_max_distance` (default 800
+nodes) so the raymarch cutoff does not leave a sparkling horizon edge. This is a
+single cloud layer, not a full
 weather system: there are no cloud shadows on the terrain, no lightning, and no
 separate cirrus/altocumulus layers. The engine's `cloud_height` setting only
 affects the now-hidden box mesh; set the pack's `cloud_altitude` to match the

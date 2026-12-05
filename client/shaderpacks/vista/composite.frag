@@ -17,6 +17,7 @@ uniform sampler2D texture3; // buffer.bloom2
 uniform float near;
 uniform float far;
 uniform vec3 skyColor;
+uniform float fogDistance;
 uniform float rainStrength;
 
 uniform float u_ao_strength;
@@ -57,10 +58,16 @@ void main(void)
 		float ao = texture2D(texture2, uv).r;
 		color *= mix(1.0, ao, clamp(u_ao_strength, 0.0, 1.0));
 
-		float distance = linearDepth(raw_depth);
-		float haze = (1.0 - exp(-max(distance, 0.0) *
-				max(u_haze_density, 0.0))) * u_haze_strength;
-		color = mix(color, skyColor, clamp(haze, 0.0, 0.75));
+		// The built-in material shaders already apply the engine fog to the
+		// scene. Adding our own distance haze on top was double-fogging the
+		// terrain (and tinting it cyan). Only add the optional haze when fog
+		// is actually disabled (`fogDistance` is zero).
+		if (fogDistance <= 0.0) {
+			float distance = linearDepth(raw_depth);
+			float haze = (1.0 - exp(-max(distance, 0.0) *
+					max(u_haze_density, 0.0))) * u_haze_strength;
+			color = mix(color, skyColor, clamp(haze, 0.0, 0.75));
+		}
 	}
 
 	color += bloom * clamp(u_bloom_strength, 0.0, 1.5);

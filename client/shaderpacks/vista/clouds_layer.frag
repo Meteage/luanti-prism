@@ -31,6 +31,7 @@ uniform float u_cloud_brightness;
 uniform float u_cloud_light_absorption;
 uniform float u_cloud_noise_scale;
 uniform float u_cloud_speed;
+uniform float u_cloud_max_distance;
 
 CENTROID_ VARYING_ mediump vec2 varTexCoord;
 
@@ -143,7 +144,10 @@ void main(void)
 	float tb = (top - camRel.y) / rayDir.y;
 	float t0 = max(min(ta, tb), 0.0);
 	float t1 = max(ta, tb);
-	t1 = min(t1, scene_dist);
+	float max_dist = max(u_cloud_max_distance * NODE_SCALE, 100.0);
+	// Fade the layer out before the raymarch cutoff. Without this, grazing
+	// rays near the horizon produce sparse, sparkling samples.
+	t1 = min(min(t1, scene_dist), max_dist);
 	if (t1 <= t0) {
 		gl_FragColor = vec4(0.0);
 		return;
@@ -157,6 +161,7 @@ void main(void)
 	float dither = hash12(gl_FragCoord.xy) * step_len;
 
 	vec3 rayPos = camRel + rayDir * (t0 + dither);
+	float t = t0 + dither;
 	vec3 lightDir = normalize(sunPosition);
 	float sun_up = max(lightDir.y, 0.0);
 	float moon_up = max(-lightDir.y, 0.0);
@@ -172,6 +177,7 @@ void main(void)
 			break;
 
 		float density = densityAt(rayPos, bottom, top);
+		density *= 1.0 - smoothstep(max_dist * 0.7, max_dist, t);
 		if (density > 0.001) {
 			float extinction = density * max(u_cloud_extinction, 0.0) * step_len;
 			float step_transmittance = exp(-extinction);
@@ -200,8 +206,15 @@ void main(void)
 		}
 
 		rayPos += rayDir * step_len;
+		t += step_len;
 	}
 
 	float alpha = clamp(1.0 - transmittance, 0.0, 1.0);
+	// Drop sub-percent haze so isolated samples cannot become white specks
+	// after the half-resolution buffer is upscaled.
+	if (alpha < 0.02) {
+		gl_FragColor = vec4(0.0);
+		return;
+	}
 	gl_FragColor = vec4(max(scattering, vec3(0.0)), alpha);
 }
