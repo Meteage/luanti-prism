@@ -467,7 +467,7 @@ void main(void)
 	col = vec4(col.rgb, base.a);
 
 #ifdef ENABLE_GBUFFER
-	// Scene G-buffer (Phase 2). `normal` is the view-space interpolated
+	// Scene G-buffer (Phase 2). `normal` is the world-space interpolated
 	// normal encoded to [0,1]; `light` is the day light level; `material`
 	// stores the material type in R. Attachment 0 stays the regular color.
 	#ifdef SHADER_GLSL3

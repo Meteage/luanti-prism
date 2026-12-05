@@ -133,6 +133,14 @@ The built-in examples are installed in
   `lib/common.glsl` through `#include`.
 - `texture-demo`: a version 2 pack that samples a pack-local checker texture
   in a pass.
+- `ssao`: half-resolution screen-space ambient occlusion from `depth` and the
+  `normal` G-buffer, with a blur buffer and a full-resolution composite.
+- `dof`: half-resolution depth-of-field blur with focus distance, range and
+  strength parameters.
+- `shadow-aware`: reads the scene `shadow` map plus `depth`/`normal` and
+  applies an additional shadow-map-guided darkening. See
+  [Screen-space effect examples](#screen-space-effect-examples) for the
+  approximation and limitations.
 
 Copy one to `<user>/shaderpacks/` to modify it.
 
@@ -191,6 +199,29 @@ shaderpacks/texture-demo/
 ├── preview.frag
 └── textures/
     └── checker.png
+```
+
+The screen-space examples use named half-resolution buffers and a small
+`screen.vert` shared by every pass:
+
+```
+shaderpacks/ssao/
+├── pack.conf
+├── screen.vert
+├── ao.frag          # depth + normal -> buffer.ao (1/2)
+├── blur.frag        # buffer.ao -> buffer.ao_blur (1/2)
+└── composite.frag   # original + depth + buffer.ao_blur -> screen
+
+shaderpacks/dof/
+├── pack.conf
+├── screen.vert
+├── blur.frag        # scene + depth -> buffer.dof (1/2)
+└── composite.frag   # original + depth + buffer.dof -> screen
+
+shaderpacks/shadow-aware/
+├── pack.conf
+├── screen.vert
+└── shadow.frag      # scene + depth + shadow + normal -> screen
 ```
 
 ## File encoding
@@ -322,10 +353,23 @@ Besides the built-in inputs, `buffer.<name>` reads a named buffer and
 the 3D scene into extra MRT attachments. They are allocated only when at least
 one pass requests them; packs that do not use them pay no extra cost.
 
-- `normal`: view-space interpolated normal encoded as `normal * 0.5 + 0.5`
-  in RGB, A = 1. Sampled with nearest filtering.
+- `normal`: **world-space** interpolated normal encoded as
+  `normal * 0.5 + 0.5` in RGB, A = 1. Sampled with nearest filtering. The
+  built-in shaders pass the vertex normal through without a view transform, so
+  rotate it with `viewMatrix` before using it with view-space positions, or
+  leave it in world space for light-direction dot products.
 - `light`: `dayLight` clamped to `[0, 1]` in RGB, A = 1.
 - `material`: `MATERIAL_TYPE / 255.0` in R, other channels 0, A = 1.
+
+The depth input is the raw non-linear OpenGL depth buffer (1.0 is the far
+plane). Perspective shaders can convert it to a view-space distance with the
+`near` and `far` uniforms:
+
+```glsl
+float z = depth * 2.0 - 1.0;
+float view_distance = (2.0 * near * far) /
+		(far + near - z * (far - near));
+```
 
 The G-buffer requires the driver to advertise multiple render targets and a
 compatibility-profile GLSL path (`gl_FragData`). On unsupported drivers the
@@ -358,6 +402,85 @@ of sampling an unallocated texture.
 separate colored shadow map; with colored shadows off it falls back to the
 regular `shadow` map. Requests for `shadow` or `shadowColor` do not allocate a
 render target and do not change the scene G-buffer requirements.
+
+### Screen-space effect examples
+
+The `ssao`, `dof` and `shadow-aware` packs demonstrate the depth, normal and
+shadow inputs. All three use `format_version = 2`, a shared `screen.vert`, and
+a named half-resolution buffer where that keeps the cost down. They work with
+`enable_post_processing` on and off.
+
+#### `ssao`
+
+Passes and buffers:
+
+| Pass | Inputs | Output | Notes |
+|---|---|---|---|
+| `ao` | `depth, normal` | `buffer.ao` (scale 0.5) | Reconstructs view-space positions with `projectionInverse`, rotates the world-space normal with `viewMatrix`, and tests a small hemisphere of samples. |
+| `blur` | `buffer.ao` | `buffer.ao_blur` (scale 0.5) | 3x3 box blur. |
+| `composite` | `original, depth, buffer.ao_blur` | screen | Multiplies the untouched scene by the blurred AO term. `original` is used because the previous pass wrote a named buffer, not the ping-pong chain. |
+
+Parameters: `strength` (0..1), `radius` (sampling radius in nodes; 1 node =
+10 engine units) and `bias` (view-space depth bias in engine units). The depth
+is reconstructed with `projectionInverse`; `projectionMatrix` projects the
+samples back to the screen. `depth >= 0.99999` is treated as sky and left
+unoccluded.
+
+Limitations: this is a half-resolution, 8-sample depth/normal SSAO
+approximation. It is not a full hemisphere ray tracer; thin geometry and very
+grazing surfaces can produce halos or speckle, and the blur is deliberately
+small for mobile GPUs. The pack uses the `normal` G-buffer, so MSAA/SSAA are
+disabled for it. The G-buffer has no sky/cloud/particle normals; those pixels
+are rejected by depth.
+
+#### `dof`
+
+| Pass | Inputs | Output | Notes |
+|---|---|---|---|
+| `blur` | `scene, depth` | `buffer.dof` (scale 0.5) | 3x3, 9-tap depth-aware blur at half resolution. Taps across large linear-depth discontinuities are weighted down. |
+| `composite` | `original, depth, buffer.dof` | screen | Blends the sharp scene and the half-resolution blur with a circle-of-confusion term. |
+
+Parameters: `strength` (0..1), `focus` (focus distance in nodes), `focus_range`
+(distance in nodes over which the blur ramps up) and `blur_radius` (tap spacing
+in scene pixels). `near`/`far` are used to linearize depth before the depth
+comparison.
+
+Limitations: the focus distance is a single value, there is no autofocus, and
+the blur is a cheap 9-tap approximation rather than a physically correct
+bokeh. The sky is left sharp. The buffer is half resolution, so very bright
+thin features can bleed slightly. Sharp/depth-discontinuous edges can show a
+small halo.
+
+#### `shadow-aware`
+
+| Pass | Inputs | Output | Notes |
+|---|---|---|---|
+| `shadow` | `scene, depth, shadow, normal` | screen | Reconstructs a world-relative position, projects it with `shadowViewProj`, and samples the engine shadow map. |
+
+Parameters: `strength` (0..1), `softness` (PCF radius in shadow-map texels) and
+`bias` (shadow depth bias). The shader uses `shadowLightPosition` together with
+the G-buffer normal to limit the extra darkening to light-facing surfaces,
+uses `shadowDistance` to skip fragments outside the shadow map range, and uses
+`shadowBias` as the engine Z perspective scale in the shadow lookup.
+
+**Approximation and limitations.** The engine's shadow pass applies a
+perspective distortion to the light-space coordinates and scales Z. The Z
+scale is available as `shadowBias`; the XY bias constant (`0.8`) is not exposed
+as a pack uniform, so this example hardcodes the engine default. It also
+reconstructs the shadow camera's `CameraPos` from `cameraPosition`,
+`cameraOffset`, `near` and the view direction. It is therefore a best-effort
+lookup, not a guarantee of being pixel-identical to the built-in material
+shadows. Foliage and thin geometry
+can show shadow acne; raise `bias` or lower `strength` to reduce it. The
+built-in materials already apply their own shadows, so this pass reinforces and
+extends shadows rather than replacing the shadow renderer. With shadows off,
+the engine binds the scene color to the `shadow` input and logs one warning;
+the shader detects `shadowMapResolution <= 0` and leaves the image unchanged.
+
+The pack requests the `normal` G-buffer, so MSAA/SSAA are disabled while it is
+active. All three examples reject sky pixels with the depth test; the G-buffer
+does not provide normals for sky, clouds or particles. A screen-space
+reflection (`ssr`) example is not included in this set.
 
 ### Buffer and texture keys
 
@@ -805,9 +928,43 @@ uniform float u_strength;
 
 The engine sets these uniforms for every pass:
 
-- `texelSize0` (`vec2`): size of one texel of the first input texture.
-- `cameraPosition` (`vec3`): camera position in the world.
-- `dayLight` (`vec3`): current daylight color.
+| Uniform | Type | Meaning |
+|---|---|---|
+| `texelSize0` | `vec2` | Size of one texel of the first input texture. |
+| `cameraPosition` | `vec3` | Camera position in world units. |
+| `cameraOffset` | `vec3` | Visible world center / camera offset in world units. |
+| `previousCameraPosition` | `vec3` | Camera position of the previous frame. |
+| `dayLight` | `vec3` | Current daylight color. |
+| `viewMatrix` | `mat4` | World-to-view matrix. |
+| `projectionMatrix` | `mat4` | View-to-clip matrix. |
+| `projectionInverse` | `mat4` | Clip-to-view matrix. |
+| `modelViewInverse` | `mat4` | Inverse of the view matrix (view-to-world). The name is historical. |
+| `near`, `far` | `float` | Camera near and far planes. |
+| `aspectRatio` | `float` | Viewport aspect ratio. |
+| `viewWidth`, `viewHeight` | `float` | Viewport size in pixels. |
+| `frameTime` | `float` | Last frame delta. |
+| `frameCounter` | `int` | Monotonic frame counter. |
+| `worldTime` | `float` | Time of day (`0..1`). |
+| `worldDay` | `int` | World day count. |
+| `moonPhase` | `int` | Always `0` in Luanti; no moon phases are simulated. |
+| `rainStrength`, `wetness` | `float` | Neutral (`0`) in Luanti. |
+| `isEyeInWater` | `int` | `1` when the local player is in a liquid. |
+| `eyeAltitude` | `float` | Camera altitude in nodes. |
+| `blindness`, `nightVision`, `screenBrightness` | mixed | Neutral defaults (`0`, `0`, `1`). |
+| `hideGUI` | `int` | `1` when the HUD is hidden. |
+| `sunPosition`, `moonPosition` | `vec3` | Normalized sun/moon directions. |
+| `shadowLightPosition` | `vec3` | Normalized direction of the shadow-casting light. |
+| `upPosition` | `vec3` | World up vector. |
+| `sunColor`, `moonColor`, `skyColor`, `blockLightColor` | `vec3` | Lighting colors. |
+| `shadowViewProj` | `mat4` | Light view-projection matrix used to render the shadow map. |
+| `shadowMapResolution` | `float` | Shadow map size in texels (`0` when shadows are unavailable). |
+| `shadowDistance` | `float` | Maximum shadow map distance. |
+| `shadowBias` | `float` | Engine Z perspective bias (`0.5` by default), not a shadow depth bias. |
+
+Some Luanti concepts do not exist, so `rainStrength`, `wetness`,
+`moonPhase`, `blindness`, `nightVision` and similar uniforms are neutral
+placeholders rather than simulated values. The shadow uniforms are safe
+defaults (zero/identity) when shadows are disabled.
 
 Version 2 pack-level `uniform.<name>` constants are also available to pass
 shaders as `u_<name>`. Pass-scoped `pass.<name>.uniform.<name>` constants work
@@ -819,11 +976,20 @@ numbering after the inputs and are read through `u_texture_<name>` (or the
 `texture_<name>` alias), not through `textureN`.
 
 The `depth` input is the raw non-linear OpenGL depth buffer, where 1.0 is the
-far plane. To get a roughly linear value, use the same mapping as the built-in
-volumetric light shader:
+far plane. A physically based conversion uses the camera planes (see
+[Scene G-buffer inputs](#scene-g-buffer-inputs)):
 
 ```glsl
 float depth = texture2D(texture1, varTexCoord.st).r;
+float z = depth * 2.0 - 1.0;
+float view_distance = (2.0 * near * far) /
+		(far + near - z * (far - near));
+```
+
+The built-in volumetric light shader also has a cheap hyperbolic approximation
+that is useful when only a rough `0..1` value is needed:
+
+```glsl
 float linear = min(1.0, 1.0 / (1.00001 - depth) / 1000.0);
 ```
 
@@ -911,6 +1077,12 @@ void main(void)
   `second_stage`; pre-3D `prepare`/`begin` is Phase 2. A G-buffer pack disables
   MSAA/SSAA for that pack and needs a driver with MRT plus a compatibility
   profile (otherwise the inputs fall back to the scene color with a warning).
+- `ssao` and `shadow-aware` read the `normal` G-buffer. If normals or the
+  effect look wrong, check that the driver supports MRT and the compatibility
+  GLSL path, and remember that a G-buffer pack disables MSAA/SSAA. `dof` only
+  needs depth. `shadow-aware` additionally needs `enable_dynamic_shadows`; with
+  shadows off the engine logs one warning and the pack leaves the image
+  unchanged.
 - A pack texture that does not appear is usually missing from the pack, has an
   invalid relative path, or is not declared. Check the warning in the log and
   the sampler name (`u_texture_<name>` or `texture_<name>`). A pass can use at
