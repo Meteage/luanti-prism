@@ -231,7 +231,8 @@ The built-in examples are installed in
 - `vista`: a complete high-quality look that combines depth-only SSAO, soft
   bloom, filmic grading, split-toned warmth, atmospheric haze and a vignette.
   It deliberately avoids the scene G-buffer, so MSAA/SSAA stay enabled and the
-  pack also works on drivers without MRT.
+  pack also works on drivers without MRT. It also replaces the cloud shader
+  with a soft, procedural version; the cloud mesh itself remains box-based.
 
 The advanced examples, their cost and limitations at a glance:
 
@@ -758,6 +759,14 @@ current `skyColor`, so weather/time changes also change the distant tint. The
 filmic shoulder is a soft highlight curve, not a full HDR tone mapper; it works
 with the built-in tone mapping both on and off, but avoid stacking it with a
 second strong filmic grade.
+
+Vista also replaces the built-in cloud shader with `program.clouds.vertex` /
+`program.clouds.fragment`. The cloud mesh is still Luanti's box geometry, so the
+shader cannot make it volumetric; it can only soften the box: vertical face
+borders fade, the density is a continuous 3D noise field, and faces close to the
+camera become translucent instead of turning into a hard slab. Adjust
+`cloud_height`, `cloud_radius`, `enable_3d_clouds` and `soft_clouds` in the game
+settings for the overall cloud shape.
 
 #### `ssr`
 
