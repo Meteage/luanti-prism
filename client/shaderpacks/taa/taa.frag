@@ -18,10 +18,12 @@
 // scene converges to a stable result, which is useful for noisy screen-space
 // effects. Moving cameras and edges can ghost, especially with a high `blend`.
 //
-// The 3x3 clamp uses the current scene, so a stale history color can only pull
-// a pixel toward colors that already exist in its neighborhood. Sky pixels are
-// passed through so the horizon does not smear. Out-of-screen and
-// behind-camera reprojections fall back to the current scene.
+// The neighborhood clamp uses the current scene, so a stale history color can
+// only pull a pixel toward colors that already exist nearby. Low/medium use a
+// 3x3 clamp; high adds a 5x5 clamp. Low/medium also scale the blend down a
+// little (0.75x and 0.9x) to limit ghosting. Sky pixels are passed through so
+// the horizon does not smear. Out-of-screen and behind-camera reprojections
+// fall back to the current scene.
 
 uniform sampler2D texture0; // current scene
 uniform sampler2D texture1; // depth
@@ -32,6 +34,10 @@ uniform mat4 modelViewInverse;
 uniform mat4 previousViewProjection;
 uniform vec2 texelSize0;
 uniform float u_blend;
+// Engine quality tier from shader_pack_quality: 0 = low, 1 = medium,
+// 2 = high. Lower tiers blend a little less history and use a 3x3 clamp;
+// high uses a 5x5 clamp for stronger ghost rejection.
+uniform int shaderPackQuality;
 
 CENTROID_ VARYING_ mediump vec2 varTexCoord;
 
@@ -49,6 +55,12 @@ void main(void)
 	float depth = texture2D(texture1, uv).r;
 
 	float blend = clamp(u_blend, 0.0, 0.95);
+	// Keep lower tiers a little more conservative to limit ghosting when the
+	// frame budget cannot afford the wider clamp below.
+	if (shaderPackQuality == 0)
+		blend *= 0.75;
+	else if (shaderPackQuality == 1)
+		blend *= 0.9;
 
 	// Sky has no stable surface to reproject.
 	if (depth >= 0.99999 || blend <= 0.0) {
@@ -85,12 +97,18 @@ void main(void)
 	if (dot(reprojectPixels, reprojectPixels) < 0.25)
 		prevUV = uv;
 
-	// 3x3 neighborhood of the current frame. Clamping the history color to it
-	// rejects most stale or disoccluded history without a velocity buffer.
+	// 3x3 neighborhood of the current frame (5x5 on the high tier). Clamping
+	// the history color to it rejects most stale or disoccluded history
+	// without a velocity buffer.
+	int clampRadius = shaderPackQuality == 2 ? 2 : 1;
 	vec3 neighborhoodMin = current;
 	vec3 neighborhoodMax = current;
-	for (int y = -1; y <= 1; y++) {
-		for (int x = -1; x <= 1; x++) {
+	for (int y = -2; y <= 2; y++) {
+		if (y < -clampRadius || y > clampRadius)
+			continue;
+		for (int x = -2; x <= 2; x++) {
+			if (x < -clampRadius || x > clampRadius)
+				continue;
 			if (x == 0 && y == 0)
 				continue;
 			vec3 sampleColor = texture2D(texture0,

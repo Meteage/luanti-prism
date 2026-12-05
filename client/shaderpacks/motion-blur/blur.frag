@@ -20,7 +20,9 @@
 // `previousViewProjection` is built from the previous frame's view and
 // projection. It is a reprojection approximation: the visible-world offset can
 // change in discrete steps while walking, so a single frame around such a step
-// can contain an incorrect blur vector. `u_max_length` clamps that case.
+// can contain an incorrect blur vector. `u_max_length` clamps that case. The
+// engine quality tier (`shaderPackQuality`) caps the taps at 4/8/16 for
+// low/medium/high; a lower tier shortens the trail instead of breaking it.
 
 uniform sampler2D texture0; // scene
 uniform sampler2D texture1; // depth
@@ -32,11 +34,15 @@ uniform vec2 texelSize0;
 uniform float u_strength;
 uniform int u_samples;
 uniform float u_max_length;
+// Engine quality tier from shader_pack_quality: 0 = low, 1 = medium,
+// 2 = high. It caps the tap count; `u_samples` still applies as a lower
+// user-selected maximum.
+uniform int shaderPackQuality;
 
 CENTROID_ VARYING_ mediump vec2 varTexCoord;
 
 // Fixed upper bound for GLSL ES 1.0, which requires a constant loop bound.
-// `u_samples` selects how many of these taps are used.
+// The quality cap and `u_samples` select how many of these taps are used.
 const int MAX_SAMPLES = 16;
 
 vec3 viewPosFromDepth(vec2 uv, float depth)
@@ -93,9 +99,15 @@ void main(void)
 	if (motionLength > maxLength && motionLength > 0.0)
 		delta *= maxLength / motionLength;
 
+	// Low/medium/high cap the tap count at 4/8/16.
+	int qualitySamples = shaderPackQuality == 0 ? 4 :
+			(shaderPackQuality == 2 ? 16 : 8);
+
 	int samples = u_samples;
 	if (samples < 2)
 		samples = 2;
+	if (samples > qualitySamples)
+		samples = qualitySamples;
 	if (samples > MAX_SAMPLES)
 		samples = MAX_SAMPLES;
 

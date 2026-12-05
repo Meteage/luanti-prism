@@ -8,7 +8,8 @@
 //
 // Samples are placed in a hemisphere around the view-space position, projected
 // back to the screen, and compared against the depth of whatever geometry is
-// actually visible there (the classic SSAO depth comparison).
+// actually visible there (the classic SSAO depth comparison). The engine
+// quality tier (`shaderPackQuality`) selects 4/8/12 samples for low/medium/high.
 
 uniform sampler2D texture0; // depth
 uniform sampler2D texture1; // normal G-buffer (world space)
@@ -18,10 +19,15 @@ uniform mat4 viewMatrix;
 uniform float u_strength;
 uniform float u_radius;
 uniform float u_bias;
+// Engine quality tier from shader_pack_quality: 0 = low, 1 = medium,
+// 2 = high. It only lowers the sample count; the effect stays correct.
+uniform int shaderPackQuality;
 
 CENTROID_ VARYING_ mediump vec2 varTexCoord;
 
-const int SAMPLES = 8;
+// Fixed upper bound for GLSL ES 1.0, which requires a constant loop bound.
+// The runtime count is selected from shaderPackQuality below.
+const int MAX_SAMPLES = 12;
 const float TWO_PI = 6.28318530718;
 
 float hash12(vec2 p)
@@ -69,8 +75,16 @@ void main(void)
 	vec3 tangent = normalize(cross(helper, normal));
 	vec3 bitangent = cross(normal, tangent);
 
+	// Low/medium/high use 4/8/12 samples. The quality cap is an upper bound,
+	// so a lower engine tier always stays cheap on mobile GPUs.
+	int samples = shaderPackQuality == 2 ? 12 :
+			(shaderPackQuality == 0 ? 4 : 8);
+
 	float occlusion = 0.0;
-	for (int i = 0; i < SAMPLES; i++) {
+	for (int i = 0; i < MAX_SAMPLES; i++) {
+		if (i >= samples)
+			break;
+
 		float angle = rotation + float(i) * 2.39996323;
 		float ring = 0.25 + 0.75 * hash12(gl_FragCoord.yx + float(i) * 7.0);
 		vec3 direction = normalize(tangent * cos(angle) +
@@ -103,7 +117,7 @@ void main(void)
 			occlusion += 1.0;
 	}
 
-	occlusion /= float(SAMPLES);
+	occlusion /= float(samples);
 	float ao = clamp(1.0 - occlusion * u_strength * 2.0, 0.0, 1.0);
 	gl_FragColor = vec4(vec3(ao), 1.0);
 }

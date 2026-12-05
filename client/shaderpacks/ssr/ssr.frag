@@ -18,6 +18,10 @@
 // When anything is uncertain (invalid normal, ray leaves the screen, no hit,
 // sky depth) the pixel is left untouched. This keeps the effect stable at the
 // cost of missing reflections; it does not draw guessed geometry.
+//
+// The engine quality tier (`shaderPackQuality`) caps the march at 8/16/24 steps
+// for low/medium/high and widens the stride for the cheaper tiers, so the
+// effect degrades to coarser reflections instead of disappearing.
 
 uniform sampler2D texture0; // scene
 uniform sampler2D texture1; // depth
@@ -31,12 +35,16 @@ uniform float u_strength;
 uniform int u_steps;
 uniform float u_thickness;
 uniform float u_max_distance;
+// Engine quality tier from shader_pack_quality: 0 = low, 1 = medium,
+// 2 = high. It caps the ray-march steps; `u_steps` still applies as a lower
+// user-selected maximum.
+uniform int shaderPackQuality;
 
 CENTROID_ VARYING_ mediump vec2 varTexCoord;
 
-// Fixed upper bound; `u_steps` selects how many of these are used. GLSL ES 1.0
-// requires a constant loop bound, hence the break on the uniform instead of a
-// dynamic condition in the `for`.
+// Fixed upper bound; the quality cap and `u_steps` select how many of these are
+// used. GLSL ES 1.0 requires a constant loop bound, hence the break on the
+// runtime value instead of a dynamic condition in the `for`.
 const int MAX_STEPS = 24;
 
 vec3 viewPosFromDepth(vec2 uv, float depth)
@@ -120,14 +128,26 @@ void main(void)
 	float thickness = max(u_thickness * 10.0, 0.05);
 	float maxDistance = max(u_max_distance * 10.0, 1.0);
 
+	// Low/medium/high cap the march at 8/16/24 steps. Lower tiers use a wider
+	// stride so they still cover a similar ray distance with fewer depth taps;
+	// the user's `u_steps` can lower the cap further.
+	int steps = shaderPackQuality == 0 ? 8 :
+			(shaderPackQuality == 2 ? 24 : 16);
+	if (u_steps < steps)
+		steps = u_steps;
+	if (steps < 1)
+		steps = 1;
+	float strideScale = shaderPackQuality == 0 ? 3.0 :
+			(shaderPackQuality == 2 ? 1.0 : 1.5);
+
 	// Start slightly above the surface to avoid an immediate self-hit.
 	vec3 origin = position + normal * (thickness * 1.5);
-	float stride = max(0.4, viewDistance * 0.015);
+	float stride = max(0.4, viewDistance * 0.015) * strideScale;
 	vec2 hitUV = vec2(-1.0);
 	float hitDistance = 0.0;
 
 	for (int i = 0; i < MAX_STEPS; i++) {
-		if (i >= u_steps)
+		if (i >= steps)
 			break;
 
 		float t = stride * float(i + 1);

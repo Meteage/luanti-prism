@@ -345,6 +345,8 @@ void set_default_settings()
 	settings->setDefault("enable_water_reflections", "false");
 	settings->setDefault("enable_translucent_foliage", "false");
 	settings->setDefault("shader_pack", "");
+	settings->setDefault("shader_pack_quality", "medium");
+	settings->setDefault("shader_pack_gbuffer", "auto");
 
 	// Effects Shadows
 	settings->setDefault("enable_dynamic_shadows", "false");

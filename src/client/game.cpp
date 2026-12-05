@@ -58,6 +58,17 @@
 
 typedef s32 SamplerLayer_t;
 
+/// Map the `shader_pack_quality` enum to the integer exposed to packs.
+/// Unknown values fall back to "medium".
+static int parse_shader_pack_quality(const std::string &value)
+{
+	if (value == "low")
+		return 0;
+	if (value == "high")
+		return 2;
+	return 1;
+}
+
 
 class GameGlobalShaderUniformSetter : public IShaderUniformSetter
 {
@@ -159,14 +170,21 @@ class GameGlobalShaderUniformSetter : public IShaderUniformSetter
 	CachedPixelShaderSetting<float, 16> m_previous_view_projection{"previousViewProjection"};
 	CachedPixelShaderSetting<float, 2> m_taa_jitter{"taaJitter"};
 
+	// Shader pack quality tier (0 = low, 1 = medium, 2 = high). Parsed once
+	// when the setter is created and refreshed by a settings callback; the
+	// per-frame path only uploads the cached int.
+	CachedPixelShaderSetting<int> m_shader_pack_quality{"shaderPackQuality"};
+	int m_shader_pack_quality_i = 1;
+
 	GameUI *m_game_ui;
 	float m_last_animation_time = -1.0f;
 	v3f m_last_camera_position;
 	v3f m_prev_camera_position;
 	bool m_have_camera_position = false;
 
-	static constexpr std::array<const char*, 1> SETTING_CALLBACKS = {
+	static constexpr std::array<const char*, 2> SETTING_CALLBACKS = {
 		"exposure_compensation",
+		"shader_pack_quality",
 	};
 
 public:
@@ -174,6 +192,9 @@ public:
 	{
 		if (name == "exposure_compensation")
 			m_user_exposure_compensation = g_settings->getFloat("exposure_compensation", -1.0f, 1.0f);
+		else if (name == "shader_pack_quality")
+			m_shader_pack_quality_i = parse_shader_pack_quality(
+					g_settings->get("shader_pack_quality"));
 	}
 
 	static void settingsCallback(const std::string &name, void *userdata)
@@ -192,6 +213,8 @@ public:
 			g_settings->registerChangedCallback(name, settingsCallback, this);
 
 		m_user_exposure_compensation = g_settings->getFloat("exposure_compensation", -1.0f, 1.0f);
+		m_shader_pack_quality_i = parse_shader_pack_quality(
+				g_settings->get("shader_pack_quality"));
 		m_bloom_enabled = g_settings->getBool("enable_bloom");
 		m_volumetric_light_enabled = g_settings->getBool("enable_volumetric_lighting") && m_bloom_enabled;
 		m_crack_animation_length_i = game->crack_animation_length;
@@ -492,6 +515,9 @@ public:
 		m_shadow_bias.set(&shadow_bias, services);
 
 		m_previous_camera_position.set(m_prev_camera_position, services);
+
+		// Shader pack quality tier, constant for the duration of the world.
+		m_shader_pack_quality.set(&m_shader_pack_quality_i, services);
 	}
 
 	void onSetMaterial(const video::SMaterial &material) override

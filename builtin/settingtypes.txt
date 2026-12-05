@@ -832,6 +832,28 @@ enable_post_processing (Enable Post Processing) bool true
 #    When post processing is disabled, only the pack passes are applied.
 shader_pack (Shader Pack) string
 
+#    Performance/quality hint exposed to shader packs as the integer uniform
+#    "shaderPackQuality" (0 = low, 1 = medium, 2 = high).
+#    Packs may use it to scale sampling counts and other expensive effects.
+#    The setting is read when entering a world; changing it does not reload the
+#    pack immediately.
+#
+#    Requires: shader_pack
+shader_pack_quality (Shader pack quality) enum medium low,medium,high
+
+#    Controls the scene G-buffer used by shader pack inputs "normal", "light"
+#    and "material".
+#    auto: allocate the G-buffer when the active pack requests it and the video
+#          driver supports multiple render targets.
+#    on:   same as auto; the pack must still request the G-buffer, so packs that
+#          only use scene/depth are not forced onto the MRT path.
+#    off:  never allocate the G-buffer. Packs that request normal/light/material
+#          fall back to sampling the scene color.
+#    The setting is read when entering a world.
+#
+#    Requires: shader_pack
+shader_pack_gbuffer (Shader pack G-buffer) enum auto auto,off,on
+
 #    Enables Hable's 'Uncharted 2' filmic tone mapping.
 #    Simulates the tone curve of photographic film and how this approximates the
 #    appearance of high dynamic range images. Mid-range contrast is slightly

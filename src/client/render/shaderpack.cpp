@@ -1194,9 +1194,26 @@ ShaderPack *getPreloaded()
 	return g_preloaded_pack.get();
 }
 
+namespace {
+
+/**
+ * Whether the `shader_pack_gbuffer` setting allows the scene G-buffer.
+ *
+ * `auto` and `on` both require the active pack to request the G-buffer, so a
+ * pack that only uses scene/depth is never forced onto the MRT path. Only
+ * `off` disables the G-buffer globally.
+ */
+bool gbufferAllowedBySetting()
+{
+	return lowercase(trim_str(g_settings->get("shader_pack_gbuffer"))) != "off";
+}
+
+} // namespace
+
 bool wantsGbuffer()
 {
-	return g_preloaded_pack && g_preloaded_pack->wantsGbuffer();
+	return g_preloaded_pack && g_preloaded_pack->wantsGbuffer() &&
+			gbufferAllowedBySetting();
 }
 
 const ShaderPackReport &getLastReport()
@@ -3162,9 +3179,12 @@ RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 	const video::ECOLOR_FORMAT color_format = selectColorFormat(driver);
 
 	// G-buffer inputs are only meaningful when the caller allocated the MRT
-	// scene target. Recompute the same driver conditions as
+	// scene target. Recompute the same pack/setting/driver conditions as
 	// addPostProcessing()/addShaderPackOnly() so the two can never disagree.
+	// `shader_pack_gbuffer = off` disables it globally, while `auto` and `on`
+	// still require the pack to request the inputs.
 	const bool gbuffer_enabled = m_wants_gbuffer &&
+			gbufferAllowedBySetting() &&
 			driver->queryFeature(video::EVDF_MULTIPLE_RENDER_TARGETS);
 
 	// Shadow inputs use external textures owned by the shadow renderer. They
@@ -3308,9 +3328,10 @@ RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 					if (!warned_gbuffer_fallback) {
 						warned_gbuffer_fallback = true;
 						warningstream << "Shader pack \"" << m_name
-							<< "\": G-buffer inputs are unavailable on this "
-							<< "driver or rendering path; pass \""
-							<< pass.name << "\" reads the scene color instead"
+							<< "\": G-buffer inputs are disabled or "
+							<< "unavailable on this driver or rendering path; "
+							<< "pass \"" << pass.name
+							<< "\" reads the scene color instead"
 							<< std::endl;
 					}
 					texture_map.push_back(current);

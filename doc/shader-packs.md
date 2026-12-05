@@ -43,6 +43,27 @@ An empty `shader_pack` (the default) disables packs and leaves rendering
 exactly as before. In the advanced settings menu the option is under
 **Post Processing → Shader Pack**.
 
+## Capability matrix
+
+The matrix summarizes what a pack can use today. It describes the Luanti-native
+format only; Iris/OptiFine files are never loaded or emulated.
+
+| Capability | Status | Details |
+|---|---|---|
+| Post-processing passes | Implemented | Full-screen passes with version 2 `pass.<name>.*` keys (or version 1 `<name>.*`), per-pass `scale`, `stage`, clear/blend/depth/cull state and pack-level or pass-level uniforms. See `example`, `bloom` and `ssr`. |
+| Named buffers | Implemented | `buffer.<name>` render targets with `scale`, `format`, `filter`, `wrap`, `clear` and `history`; passes read `buffer.<name>` and write one named target. See `bloom`, `ssao` and `taa`. |
+| Scene G-buffer | Implemented (MRT) | `pass.<name>.inputs` accepts `normal`, `light` and `material`. The attachments are allocated only when a pass requests them and the driver exposes multiple render targets; otherwise the inputs fall back to the scene color. See `ssao`, `ssr` and `shadow-aware`. |
+| Shadow map inputs | Implemented | `pass.<name>.inputs` accepts `shadow` and `shadowColor`; matching `shadowViewProj`, `shadowLightPosition`, `shadowMapResolution`, `shadowDistance` and `shadowBias` uniforms are provided. See `shadow-aware`. |
+| Pack textures and LUTs | Implemented | `texture.<name>.file` loads an image inside the pack; `pass.<name>.textures` binds it after the regular inputs. A pass can use at most four texture units including its inputs. See `texture-demo`. |
+| `#include` | Implemented | Pack-relative includes with recursion/size limits, cycle detection and `#line` mapping. See `include-demo`. |
+| Parameters and metadata | Implemented | `uniform.*`, `pass.<name>.uniform.*`, material uniforms and `param.*` metadata for sliders, checkboxes, dropdowns and vector fields, with validation before Apply. See `typed-params`. |
+| History and temporal data | Implemented | `buffer.<name>.history = true` allocates a previous-frame slot that is swapped at the end of the frame. `previousViewMatrix`, `previousProjectionMatrix`, `previousViewProjection` and `previousCameraPosition` provide reprojection state. See `taa` and `motion-blur`. |
+| Pack-pass MRT outputs | Not implemented | A pass writes one target. Listing several names in `pass.<name>.output` logs a warning and only the first target is used. |
+| Per-category programs | Not implemented | `program.<category>.*` is reserved but not parsed yet; use `nodes.*` / `objects.*` for material effects. |
+| Pre-3D `prepare` / `begin` stages | Not implemented | `pass.<name>.stage` orders passes inside the pack chain only; every pack pass still runs after the built-in post-processing chain (`second_stage`). |
+| Custom shadow programs | Not implemented | A pack can sample the engine shadow map but cannot replace the shadow rendering programs. |
+| Iris/OptiFine format | Not supported | No `shaders.properties`, zip loading, Minecraft block/entity IDs, biomes or dimensions. |
+
 ## Selecting packs in the main menu
 
 The main menu has a **Shader Packs** tab in the **Game** section. It lists
@@ -98,6 +119,47 @@ values are not saved and the editor shows which parameters were rejected.
 Changes take effect when you enter a world. **Reset** removes all overrides for
 the active pack and restores its `pack.conf` defaults.
 
+## Quality tiers
+
+`shader_pack_quality` selects a global performance/quality hint. The setting is
+`low`, `medium` (default) or `high`; the engine exposes it to every pack shader
+as the integer uniform `shaderPackQuality`:
+
+| `shader_pack_quality` | `shaderPackQuality` | Intended target |
+|---|---|---|
+| `low` | `0` | mobile/GLES and weak integrated GPUs; 1–2 cheap passes |
+| `medium` | `1` | default; desktop integrated GPUs; 2–4 passes |
+| `high` | `2` | discrete GPUs; full-resolution effects |
+
+The engine only provides the tier; each pack decides what to do with it. The
+bundled examples treat it as an upper bound, so user parameters can always
+request less work, while the tier prevents the most expensive path on weaker
+hardware:
+
+| Example | Low (`0`) | Medium (`1`) | High (`2`) |
+|---|---|---|---|
+| `ssao` | 4 samples | 8 samples | 12 samples |
+| `ssr` | 8 steps, 3x stride | 16 steps, 1.5x stride | 24 steps, 1x stride |
+| `motion-blur` | 4 taps | 8 taps | 16 taps |
+| `taa` | 3x3 clamp, 0.75x blend | 3x3 clamp, 0.9x blend | 5x5 clamp, full blend |
+
+`ssao` has no sample-count parameter; its count is selected only by the tier.
+For `ssr` and `motion-blur`, `steps` / `samples` remain lower user-selected
+maxima, so a pack override such as
+`shader_pack_override.ssr.uniform.steps = 12` still works. Lower tiers trade
+detail for cost; they never disable correctness.
+
+`shader_pack_gbuffer = auto|off|on` (default `auto`) controls the scene G-buffer
+independently of the quality tier. `auto` allocates `normal`/`light`/`material`
+when the active pack requests them and the driver exposes multiple render
+targets. `on` still requires the pack to request them, and `off` forces the
+color-only path even when a pack asks for them. See
+[Android and OpenGL ES](#android-and-opengl-es).
+
+Quality changes are applied when you enter a world; changing the setting does
+not rebuild or hot-swap the active pack while you are playing. The G-buffer
+setting is read when the pipeline is created.
+
 ## Directory layout
 
 Packs are looked up by name, with user packs taking priority:
@@ -152,8 +214,19 @@ The built-in examples are installed in
   no per-object motion vectors; see
   [Screen-space effect examples](#screen-space-effect-examples).
 - `taa`: temporal smoothing with a `history.frame` buffer, previous-frame
-  reprojection and a 3x3 neighborhood clamp. It is not jittered TAA; see
+  reprojection and a neighborhood clamp. It is not jittered TAA; see
   [Screen-space effect examples](#screen-space-effect-examples).
+
+The advanced examples, their cost and limitations at a glance:
+
+| Pack | G-buffer | Passes / buffers | Quality behavior | Main limitation |
+|---|---|---|---|---|
+| `ssao` | `normal` | 3 passes, 1/2-res AO and blur | 4/8/12 samples | Half-resolution approximation; needs MRT; no sky/transparent normals |
+| `ssr` | `normal` | 1 full-res pass | 8/16/24 steps with wider low-tier stride | Screen-space only; off-screen/occluded geometry cannot reflect |
+| `motion-blur` | none | 1 full-res pass | 4/8/16 taps | Camera motion only; no per-object motion vectors |
+| `taa` | none | 2 full-res passes, full-res history | 3x3/3x3/5x5 clamp and blend scaling | Temporal smoothing, not jittered TAA antialiasing; can ghost |
+| `bloom` | none | 4 passes, 1/2 and 1/4-res buffers | fixed pass count | LDR threshold/blur, not physical glare |
+| `dof` | none | 2 passes, 1/2-res blur | fixed tap count | Single focus distance, no autofocus or true bokeh |
 
 Copy one to `<user>/shaderpacks/` to modify it.
 
@@ -365,13 +438,13 @@ the tables below mark what is usable today.
 | `pass.<name>.fragment` | GLSL file | Implemented. |
 | `pass.<name>.scale` | number, `0.25` to `1.0` | Implemented. |
 | `pass.<name>.inputs` | comma-separated inputs | Implemented for `scene`, `original`, `depth`, `normal`, `light`, `material`, `shadow`, `shadowColor`, `buffer.<name>` and `history.<name>`. |
-| `pass.<name>.stage` | `prepare`, `begin`, `deferred`, `composite`, `final`, `end` | Implemented as ordering inside the pack chain. All stages still run after `second_stage`; pre-3D prepare/begin needs the Phase 2 stage graph. |
+| `pass.<name>.stage` | `prepare`, `begin`, `deferred`, `composite`, `final`, `end` | Implemented as ordering inside the pack chain. All stages still run after `second_stage`; pre-3D prepare/begin is not implemented. |
 | `pass.<name>.clear` | `true` / `false` | Implemented. |
 | `pass.<name>.blend` | `off`, `alpha`, `add` | Implemented. |
 | `pass.<name>.depth_test` | `off`, `less`, `lequal` | Implemented. |
 | `pass.<name>.depth_write` | `true` / `false` | Implemented. |
 | `pass.<name>.cull` | `off`, `back`, `front` | Implemented. |
-| `pass.<name>.output` | `buffer.<name>` or a comma-separated list | Single named output implemented. Multiple outputs need Phase 2 MRT; the parser warns and only the first is rendered. |
+| `pass.<name>.output` | `buffer.<name>` or a comma-separated list | Single named output implemented. Multiple outputs are not implemented; the parser warns and only the first is rendered. |
 | `pass.<name>.textures` | comma-separated texture names | Implemented. Textures are bound to the units after `pass.<name>.inputs`. |
 | `pass.<name>.uniform.<name>` | constant value | Implemented. |
 
@@ -462,14 +535,15 @@ Parameters: `strength` (0..1), `radius` (sampling radius in nodes; 1 node =
 10 engine units) and `bias` (view-space depth bias in engine units). The depth
 is reconstructed with `projectionInverse`; `projectionMatrix` projects the
 samples back to the screen. `depth >= 0.99999` is treated as sky and left
-unoccluded.
+unoccluded. The sample count is selected by `shader_pack_quality`: 4 (low),
+8 (medium) or 12 (high).
 
-Limitations: this is a half-resolution, 8-sample depth/normal SSAO
-approximation. It is not a full hemisphere ray tracer; thin geometry and very
-grazing surfaces can produce halos or speckle, and the blur is deliberately
-small for mobile GPUs. The pack uses the `normal` G-buffer, so MSAA/SSAA are
-disabled for it. The G-buffer has no sky/cloud/particle normals; those pixels
-are rejected by depth.
+Limitations: this is a half-resolution, 4/8/12-sample (by quality tier)
+depth/normal SSAO approximation. It is not a full hemisphere ray tracer; thin
+geometry and very grazing surfaces can produce halos or speckle, and the blur is
+deliberately small for mobile GPUs. The pack uses the `normal` G-buffer, so
+MSAA/SSAA are disabled for it. The G-buffer has no sky/cloud/particle normals;
+those pixels are rejected by depth.
 
 #### `dof`
 
@@ -553,11 +627,14 @@ deliberately cheap and can look soft or blocky on very large displays.
 
 | Pass | Inputs | Output | Notes |
 |---|---|---|---|
-| `ssr` | `scene, depth, normal` | screen | Reconstructs the view-space position, reflects the view ray around the normal, and marches it through the depth buffer with up to 24 samples. |
+| `ssr` | `scene, depth, normal` | screen | Reconstructs the view-space position, reflects the view ray around the normal, and marches it through the depth buffer with 8/16/24 steps depending on the quality tier. |
 
 Parameters: `strength` (0..1 maximum reflection contribution), `steps` (4..24
 depth-buffer samples), `thickness` (how close the ray must pass to a surface to
-count as a hit, in nodes) and `max_distance` (ray length in nodes). The shader
+count as a hit, in nodes) and `max_distance` (ray length in nodes). The engine
+quality tier caps `steps` at 8 (low), 16 (medium) or 24 (high) and widens the
+step stride for the lower tiers so all tiers cover a similar ray distance. A
+user override below the cap still applies. The shader
 uses `projectionInverse` to reconstruct positions and `projectionMatrix` to
 project each ray step back to the screen. A hit is accepted only when the
 sampled surface is within `thickness` of the ray, lies between the ray origin
@@ -593,7 +670,9 @@ surfaces seem to reflect themselves.
 
 Parameters: `strength` (0..1, how far along the motion vector to sample),
 `samples` (2..16 taps; 4-8 is the mobile-friendly range) and `max_length`
-(upper bound on the blur vector in full-screen UV units). The shader uses
+(upper bound on the blur vector in full-screen UV units). The engine quality
+tier caps the taps at 4 (low), 8 (medium) or 16 (high); a user override below
+the cap still applies. The shader uses
 `projectionInverse` + `modelViewInverse` for the position reconstruction and
 `previousViewProjection` for the reprojection. Sky (`depth >= 0.99999`) and
 sub-pixel deltas are left untouched, so a static camera leaves the image
@@ -621,7 +700,7 @@ G-buffer, so it does not disable MSAA/SSAA.
 
 | Pass | Inputs | Output | Notes |
 |---|---|---|---|
-| `taa` | `scene, depth, history.frame` | `buffer.frame` (history) | Reprojects last frame's result with `previousViewProjection`, clamps it to the current 3x3 neighborhood, and blends it with the current scene. |
+| `taa` | `scene, depth, history.frame` | `buffer.frame` (history) | Reprojects last frame's result with `previousViewProjection`, clamps it to the current neighborhood (3x3 on low/medium, 5x5 on high), and blends it with the current scene. |
 | `present` | `scene` | screen | Copies the freshly written `buffer.frame` slot to the screen. |
 
 `buffer.frame` is a full-resolution RGBA8 history buffer. Inputs named
@@ -630,7 +709,9 @@ current slot, and the two slots are swapped at the end of the frame. The
 `present` pass reads `scene`, which resolves to the current slot written by the
 previous named-output pass; reading `buffer.frame` there would resolve to the
 previous-frame slot instead. The blend parameter is `blend` (0..0.95, history
-weight). At `0` the pass is a copy of the current scene.
+weight). At `0` the pass is a copy of the current scene. The quality tier scales
+the effective blend: low uses `0.75 * blend`, medium `0.9 * blend` and high the
+full value. Low and medium clamp to a 3x3 neighborhood; high clamps to 5x5.
 
 **It is temporal smoothing/denoising, not full TAA antialiasing.** The engine
 does not jitter the camera projection for shader packs (the `taaJitter` uniform
@@ -638,7 +719,7 @@ is fixed at `(0, 0)`), so this pass cannot add the sub-pixel samples that make
 real TAA resolve aliasing. It can smooth flicker from noisy screen-space
 effects and converges to a stable image on a static scene, but it does not
 remove aliasing that is already present. There are also no per-object motion
-vectors: reprojection handles camera motion, and the 3x3 min/max clamp limits
+vectors: reprojection handles camera motion, and the min/max clamp limits
 ghosting from stale or disoccluded history, but moving edges can still ghost
 when `blend` is high. The clamp also acts as a mild edge-preserving filter on a
 static image: the result is perfectly stable frame to frame, but fine
@@ -695,7 +776,7 @@ path safety rules as `#include`, loaded through the video driver when the
 pipeline is built, and kept for the lifetime of the pack. A missing or
 unreadable image logs a warning and that texture is skipped; the rest of the
 pack keeps working. Named buffers and the scene G-buffer are supported now;
-pack-pass MRT outputs are still Phase 2.
+pack-pass MRT outputs are not implemented.
 
 ### Pack textures and LUTs
 
@@ -1123,6 +1204,7 @@ The engine sets these uniforms for every pass:
 | `previousProjectionMatrix` | `mat4` | Projection matrix of the previous frame. |
 | `previousViewProjection` | `mat4` | `previousProjectionMatrix * previousViewMatrix`; reprojects a current world position into the previous screen. On the first frame it equals the current matrix. |
 | `taaJitter` | `vec2` | Always `(0, 0)`. Camera jitter for real TAA is not implemented; packs must treat this as temporal-smoothing only. |
+| `shaderPackQuality` | `int` | Quality tier from `shader_pack_quality`: `0` = low, `1` = medium, `2` = high. Unknown setting values map to `1`. |
 | `dayLight` | `vec3` | Current daylight color. |
 | `viewMatrix` | `mat4` | World-to-view matrix. |
 | `projectionMatrix` | `mat4` | View-to-clip matrix. |
@@ -1223,34 +1305,103 @@ void main(void)
 
 ## Performance
 
-- Packs are parsed and compiled once when the render pipeline is created.
-  Full material replacements, material hooks and material uniforms regenerate
-  the cached shader variants once at that point (a single rebuild even when
-  several material effects are configured), so they can add a short delay when
-  entering a world.
-- Each pass is a single full-screen draw. Material uniforms only cache uniform
-  locations and issue uniform calls. There is no per-frame allocation and no
-  Lua involvement.
-- Prefer `scale` below `1.0` for expensive effects, and keep the number of
-  passes small on mobile GPUs.
-- Avoid branching and texture lookups that are not needed. The example
-  vignette is a cheap model for a mobile-friendly effect.
+Packs are parsed and compiled once when the render pipeline is created. Full
+material replacements, material hooks and material uniforms regenerate the
+cached shader variants once at that point (a single rebuild even when several
+material effects are configured), so they can add a short delay when entering a
+world.
+
+Each pass is a single full-screen draw. Material uniforms only cache uniform
+locations and issue uniform calls. There is no per-frame allocation and no Lua
+involvement. Prefer `scale` below `1.0` for expensive effects, avoid branches
+and texture lookups that are not needed, and keep the number of passes small on
+mobile GPUs. The `example` vignette is a cheap model for a mobile-friendly
+effect.
+
+### Recommended quality settings
+
+`shader_pack_quality` sets the global tier (see
+[Quality tiers](#quality-tiers)); `shaderPackQuality` is the integer uniform a
+pack reads. A safe starting point:
+
+| Tier | Passes | Buffer scale | SSAO | SSR | Motion blur | TAA |
+|---|---|---|---|---|---|---|
+| `low` (`0`) | 1–2 | 0.25–0.5 | 4 samples | 8 steps | 4 taps | skip, or 3x3 + 0.75x blend |
+| `medium` (`1`) | 2–4 | 0.5 auxiliary, 1.0 final | 8 samples | 16 steps | 8 taps | 3x3 + 0.9x blend |
+| `high` (`2`) | 4–8 | 1.0 final chain, 0.5 auxiliary | 12 samples | 24 steps | 16 taps | 5x5 + full blend |
+
+- Run one expensive effect at a time on weak GPUs. `ssao` + `taa` is usually
+  cheaper and more useful than `ssr` + `motion-blur` at full resolution.
+- `enable_post_processing = false` avoids paying for the built-in chain, but
+  also loses its FXAA, tone mapping and bloom. With post-processing on, the
+  built-in bloom and a `bloom` pack stack; disable one of them.
+- A G-buffer pack disables MSAA/SSAA, so those modes bring no benefit. Prefer
+  FXAA from the built-in chain while `ssao`, `ssr` or `shadow-aware` is active.
+- Named buffers cost bandwidth even when they are cheap to shade. Keep `rgba8`
+  unless an effect needs HDR; `rgba16f` doubles the traffic and is a poor
+  choice for Android.
+- `shader_pack_gbuffer = off` skips the extra scene attachments entirely, at
+  the cost of the effects that need `normal`/`light`/`material`.
+
+Per-example cost:
+
 - `bloom` uses four full-screen draws: threshold extraction at half resolution,
   two 9-tap blurs at quarter resolution and a full-resolution composite. The
   pass count is fixed, but the buffers are small, so it stays reasonable on
   mobile GPUs compared with full-resolution blur chains.
-- `ssr` is one full-resolution pass with up to 24 depth-buffer samples (plus
-  two depth taps for normal validation). Lower `steps`, `max_distance` or
-  `strength` on slower GPUs; the effect is conservative and leaves pixels
-  unchanged when no stable hit is found.
+- `ssao` uses three passes: 4/8/12 hemisphere samples at half resolution, a
+  3x3 blur at half resolution and a full-resolution composite. The two
+  auxiliary buffers are RGBA8 at `scale = 0.5`.
+- `ssr` is one full-resolution pass with 8/16/24 depth-buffer samples depending
+  on the tier (plus two depth taps for normal validation). Lower `steps`,
+  `max_distance` or `strength` on slower GPUs; the effect is conservative and
+  leaves pixels unchanged when no stable hit is found.
+- `dof` uses a half-resolution 9-tap blur plus a full-resolution composite. The
+  tap count is fixed, so lower `blur_radius` if fill rate is the bottleneck.
 - `motion-blur` is one full-resolution pass with one depth tap plus `samples`
-  scene taps and `samples - 1` depth taps. Drop `samples` to 4 on mobile GPUs;
-  a static camera still costs the reprojection and returns early, so the
-  effect is mostly paid only while the camera moves.
-- `taa` is two full-resolution draws: 8 neighbor taps for the 3x3 clamp plus
-  one history tap, then a copy. It also allocates one extra full-resolution
-  RGBA8 history slot. It is cheap per pixel but adds bandwidth; it is intended
-  as a denoiser companion to SSAO/SSR rather than an antialiasing replacement.
+  scene taps and `samples - 1` depth taps. The tier caps it at 4/8/16 taps; a
+  static camera still costs the reprojection and returns early, so the effect
+  is mostly paid only while the camera moves.
+- `taa` is two full-resolution draws: 8 neighbor taps (3x3) or 24 neighbor taps
+  (5x5 on high) plus one history tap, then a copy. It also allocates one extra
+  full-resolution RGBA8 history slot. It is cheap per pixel but adds bandwidth;
+  it is intended as a denoiser companion to SSAO/SSR rather than an
+  antialiasing replacement.
+
+## Android and OpenGL ES
+
+The engine checks driver capabilities before allocating pack resources:
+
+- The scene G-buffer needs `EVDF_MULTIPLE_RENDER_TARGETS` and a GLSL path that
+  can write several attachments. If either is missing, `normal`, `light` and
+  `material` inputs are replaced with the scene color, and the engine logs one
+  warning per pack. `ssao`, `ssr` and `shadow-aware` then leave the image
+  unchanged instead of drawing from invalid data.
+- Named buffers need render-to-texture support. Formats such as `rgba16f` and
+  `r16f` need float render-target support; use `rgba8` when in doubt.
+- `shadow` and `shadowColor` reuse the engine shadow renderer's texture and do
+  not allocate an extra render target. They are only useful when dynamic
+  shadows are enabled.
+- A G-buffer pack disables MSAA/SSAA for the scene. FXAA in the built-in chain
+  still works.
+
+Recommended settings for Android:
+
+- `shader_pack_quality = low` and `shader_pack_gbuffer = off` unless the device
+  is known to support MRT and you specifically want SSAO/SSR.
+- Keep one or two passes. `bloom` (small buffers, no G-buffer) and `motion-blur`
+  are better first choices than full-resolution `ssr` or `taa`.
+- Use `buffer.<name>.scale` of `0.25`–`0.5` for auxiliary buffers and never
+  allocate a full-resolution `rgba16f` chain.
+- Avoid `taa` on bandwidth-limited devices: the extra full-resolution history
+  slot and the 5x5 high-tier clamp are the most expensive parts.
+- Expect GLES2-class devices to stay on the color-only path: no MRT G-buffer,
+  no float render targets and only simple GLSL ES 1.0 passes.
+
+With `shader_pack_gbuffer = off`, the G-buffer attachments are not created at
+all. With `auto`, they are created only when the active pack requests them and
+the driver supports MRT. `on` still requires the pack request, so it does not
+force a G-buffer onto packs that only use `scene` and `depth`.
 
 ## Troubleshooting
 
@@ -1289,10 +1440,11 @@ void main(void)
 - `stage`, `clear`, `blend`, `depth_test`, `depth_write`, `cull`, `output`,
   named `buffer.*` targets, `pass.textures` / `texture.*` and the scene
   G-buffer (`normal` / `light` / `material`) are implemented. Multiple outputs
-  for pack passes (MRT) are still Phase 2. All stages still run after
-  `second_stage`; pre-3D `prepare`/`begin` is Phase 2. A G-buffer pack disables
-  MSAA/SSAA for that pack and needs a driver with MRT plus a compatibility
-  profile (otherwise the inputs fall back to the scene color with a warning).
+  for pack passes (MRT) are not implemented, and all stages still run after
+  `second_stage`; pre-3D `prepare`/`begin` is not implemented. A G-buffer pack
+  disables MSAA/SSAA for that pack and needs a driver with MRT plus a
+  compatibility profile (otherwise the inputs fall back to the scene color with
+  a warning).
 - `ssao`, `ssr` and `shadow-aware` read the `normal` G-buffer. If normals or
   the effect look wrong, check that the driver supports MRT and the
   compatibility GLSL path, and remember that a G-buffer pack disables
@@ -1313,8 +1465,9 @@ void main(void)
 - `taa` is temporal smoothing, not jittered TAA antialiasing: do not expect it
   to remove aliasing. If moving edges ghost, lower `blend`; if the image
   flickers, raise it. The first frame after entering a world, a teleport or a
-  resize can read stale history; the 3x3 clamp limits it but does not eliminate
-  it. Lower `blend` if that is visible.
+  resize can read stale history; the 3x3/5x5 clamp limits it but does not
+  eliminate it. Lower `blend` if that is visible. Lowering
+  `shader_pack_quality` also reduces the effective blend and clamp size.
 - A pack texture that does not appear is usually missing from the pack, has an
   invalid relative path, or is not declared. Check the warning in the log and
   the sampler name (`u_texture_<name>` or `texture_<name>`). A pass can use at
