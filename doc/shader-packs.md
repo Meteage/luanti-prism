@@ -150,12 +150,12 @@ hardware:
 | `ssr` | 8 steps, 3x stride | 16 steps, 1.5x stride | 24 steps, 1x stride |
 | `motion-blur` | 4 taps | 8 taps | 16 taps |
 | `taa` | 3x3 clamp, 0.75x blend | 3x3 clamp, 0.9x blend | 5x5 clamp, full blend |
-| `vista` | 4 AO samples, 1 bloom ring | 8 AO samples, 3 bloom rings | 12 AO samples, 5 bloom taps |
+| `vista` | 4 AO samples, 1 bloom ring, 8 cloud steps | 8 AO samples, 3 bloom rings, 12 cloud steps | 12 AO samples, 5 bloom taps, 18 cloud steps |
 
 `ssao` and `vista` have no AO sample-count parameter; their counts are selected
-only by the tier. `vista` runs its AO and bloom at half/quarter resolution, so
-even the high tier stays a six-pass chain rather than a full-resolution
-multi-effect stack.
+only by the tier. `vista` runs its AO and clouds at half resolution and bloom
+at quarter resolution, so even the high tier stays an eight-pass chain rather
+than a full-resolution multi-effect stack.
 For `ssr` and `motion-blur`, `steps` / `samples` remain lower user-selected
 maxima, so a pack override such as
 `shader_pack_override.ssr.uniform.steps = 12` still works. Lower tiers trade
@@ -231,8 +231,9 @@ The built-in examples are installed in
 - `vista`: a complete high-quality look that combines depth-only SSAO, soft
   bloom, filmic grading, split-toned warmth, atmospheric haze and a vignette.
   It deliberately avoids the scene G-buffer, so MSAA/SSAA stay enabled and the
-  pack also works on drivers without MRT. It also replaces the cloud shader
-  with a soft, procedural version; the cloud mesh itself remains box-based.
+  pack also works on drivers without MRT. It also hides the engine's box cloud
+  mesh and renders a half-resolution volumetric cloud layer from the depth
+  buffer instead.
 
 The advanced examples, their cost and limitations at a glance:
 
@@ -244,7 +245,7 @@ The advanced examples, their cost and limitations at a glance:
 | `taa` | none | 2 full-res passes, full-res history | 3x3/3x3/5x5 clamp and blend scaling | Temporal smoothing, not jittered TAA antialiasing; can ghost |
 | `bloom` | none | 4 passes, 1/2 and 1/4-res buffers | fixed pass count | LDR threshold/blur, not physical glare |
 | `dof` | none | 2 passes, 1/2-res blur | fixed tap count | Single focus distance, no autofocus or true bokeh |
-| `vista` | none | 6 passes, 1/2-res AO/bloom, 1/4-res bloom | 4/8/12 AO samples, 1/3/5-tap bloom rings | Depth-only AO; no G-buffer, so MSAA/SSAA remain available |
+| `vista` | none | 8 passes, 1/2-res AO/clouds, 1/4-res bloom | 4/8/12 AO samples, 1/3/5 bloom rings, 8/12/18 cloud steps | Depth-only AO and a single volumetric cloud layer; no terrain cloud shadows |
 
 Copy one to `<user>/shaderpacks/` to modify it.
 
@@ -736,19 +737,22 @@ keeps MSAA/SSAA enabled and does not request the scene G-buffer.
 | `extract` | `original` | `buffer.bright` (scale 0.5) | Soft-knee luminance threshold for bloom. `original` is used because the AO passes wrote named buffers. |
 | `blur_h` | `buffer.bright` | `buffer.bloom1` (scale 0.25) | Separable Gaussian; the quality tier selects the tap count (1/3/5 rings). |
 | `blur_v` | `buffer.bloom1` | `buffer.bloom2` (scale 0.25) | Vertical pass with the same quality-scaled kernel. |
-| `composite` | `original, depth, buffer.ao_blur, buffer.bloom2` | screen | AO, atmospheric haze toward `skyColor`, bloom, rain desaturation, exposure, filmic shoulder, contrast, saturation, split-tone warmth, vignette and one-step dither. |
+| `composite` | `original, depth, buffer.ao_blur, buffer.bloom2` | `buffer.graded` (scale 1.0) | AO, atmospheric haze toward `skyColor`, bloom, rain desaturation, exposure, filmic shoulder, contrast, saturation, split-tone warmth, vignette and one-step dither. |
+| `cloud_layer` | `depth` | `buffer.cloud` (scale 0.5) | Raymarches one cloud slab with a 3D value-noise density field and a short sun-ward light march. Renders at half resolution. |
+| `cloud_composite` | `buffer.graded, buffer.cloud` | screen | Upsamples the cloud layer and composites it over the graded scene. |
 
 Parameters are grouped in the main-menu editor: `ao_strength`, `ao_radius`,
 `ao_bias`, `bloom_threshold`, `bloom_strength`, `bloom_radius`, `exposure`,
-`contrast`, `saturation`, `warmth`, `filmic`, `vignette`, `haze_strength` and
-`haze_density`. All four texture units of the composite are used (original,
-depth, blurred AO and blurred bloom), so the pack stays at six passes.
+`contrast`, `saturation`, `warmth`, `filmic`, `vignette`, `haze_strength`,
+`haze_density` and the cloud parameters (`cloud_altitude`, `cloud_thickness`,
+`cloud_coverage`, `cloud_density`, `cloud_extinction`, `cloud_brightness`,
+`cloud_light_absorption`, `cloud_noise_scale`, `cloud_speed`).
 
 Quality tiers:
 
-- low: 4 AO samples, one bloom ring.
-- medium: 8 AO samples, three bloom rings.
-- high: 12 AO samples, five bloom taps.
+- low: 4 AO samples, one bloom ring, 8 cloud steps, 2 light steps, 2 noise octaves.
+- medium: 8 AO samples, three bloom rings, 12 cloud steps, 3 light steps, 3 octaves.
+- high: 12 AO samples, five bloom taps, 18 cloud steps, 4 light steps, 4 octaves.
 
 Limitations: the ambient occlusion is depth-only, so it is an approximation of
 the `ssao` pack: normal reconstruction rejects sky-adjacent axes, but thin
@@ -760,13 +764,18 @@ filmic shoulder is a soft highlight curve, not a full HDR tone mapper; it works
 with the built-in tone mapping both on and off, but avoid stacking it with a
 second strong filmic grade.
 
-Vista also replaces the built-in cloud shader with `program.clouds.vertex` /
-`program.clouds.fragment`. The cloud mesh is still Luanti's box geometry, so the
-shader cannot make it volumetric; it can only soften the box: vertical face
-borders fade, the density is a continuous 3D noise field, and faces close to the
-camera become translucent instead of turning into a hard slab. Adjust
-`cloud_height`, `cloud_radius`, `enable_3d_clouds` and `soft_clouds` in the game
-settings for the overall cloud shape.
+Vista replaces Luanti's box cloud mesh with a volumetric raymarched layer.
+`program.clouds.fragment` is a fragment-only override that discards the engine
+cloud mesh, so the old box faces never reach the scene. `cloud_layer` intersects
+the camera ray with a slab at `cloud_altitude` + `cloud_thickness`, marches 3D
+value noise at 8/12/18 steps depending on the quality tier, and lights each
+sample with 2/3/4 steps toward the sun. The result is stored at half resolution
+and composited by `cloud_composite`. This is a single cloud layer, not a full
+weather system: there are no cloud shadows on the terrain, no lightning, and no
+separate cirrus/altocumulus layers. The engine's `cloud_height` setting only
+affects the now-hidden box mesh; set the pack's `cloud_altitude` to match the
+altitude you want. Very low quality tiers use fewer steps and may show some
+temporal shimmer in thin cloud edges.
 
 #### `ssr`
 
