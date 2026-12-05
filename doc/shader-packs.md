@@ -150,8 +150,12 @@ hardware:
 | `ssr` | 8 steps, 3x stride | 16 steps, 1.5x stride | 24 steps, 1x stride |
 | `motion-blur` | 4 taps | 8 taps | 16 taps |
 | `taa` | 3x3 clamp, 0.75x blend | 3x3 clamp, 0.9x blend | 5x5 clamp, full blend |
+| `vista` | 4 AO samples, 1 bloom ring | 8 AO samples, 3 bloom rings | 12 AO samples, 5 bloom taps |
 
-`ssao` has no sample-count parameter; its count is selected only by the tier.
+`ssao` and `vista` have no AO sample-count parameter; their counts are selected
+only by the tier. `vista` runs its AO and bloom at half/quarter resolution, so
+even the high tier stays a six-pass chain rather than a full-resolution
+multi-effect stack.
 For `ssr` and `motion-blur`, `steps` / `samples` remain lower user-selected
 maxima, so a pack override such as
 `shader_pack_override.ssr.uniform.steps = 12` still works. Lower tiers trade
@@ -224,6 +228,10 @@ The built-in examples are installed in
 - `taa`: temporal smoothing with a `history.frame` buffer, previous-frame
   reprojection and a neighborhood clamp. It is not jittered TAA; see
   [Screen-space effect examples](#screen-space-effect-examples).
+- `vista`: a complete high-quality look that combines depth-only SSAO, soft
+  bloom, filmic grading, split-toned warmth, atmospheric haze and a vignette.
+  It deliberately avoids the scene G-buffer, so MSAA/SSAA stay enabled and the
+  pack also works on drivers without MRT.
 
 The advanced examples, their cost and limitations at a glance:
 
@@ -235,6 +243,7 @@ The advanced examples, their cost and limitations at a glance:
 | `taa` | none | 2 full-res passes, full-res history | 3x3/3x3/5x5 clamp and blend scaling | Temporal smoothing, not jittered TAA antialiasing; can ghost |
 | `bloom` | none | 4 passes, 1/2 and 1/4-res buffers | fixed pass count | LDR threshold/blur, not physical glare |
 | `dof` | none | 2 passes, 1/2-res blur | fixed tap count | Single focus distance, no autofocus or true bokeh |
+| `vista` | none | 6 passes, 1/2-res AO/bloom, 1/4-res bloom | 4/8/12 AO samples, 1/3/5-tap bloom rings | Depth-only AO; no G-buffer, so MSAA/SSAA remain available |
 
 Copy one to `<user>/shaderpacks/` to modify it.
 
@@ -603,12 +612,13 @@ render target and do not change the scene G-buffer requirements.
 
 ### Screen-space effect examples
 
-The `ssao`, `dof`, `shadow-aware`, `bloom`, `ssr`, `motion-blur` and `taa`
-packs demonstrate the depth, normal, shadow and previous-frame inputs plus
-multi-resolution named buffers and history. All use `format_version = 2`, a
-shared `screen.vert`, and named buffers where that keeps the cost down. They
-work with `enable_post_processing` on and off. `bloom`, `dof`, `motion-blur`
-and `taa` do not read the scene G-buffer; `ssao`, `ssr` and `shadow-aware` do.
+The `ssao`, `dof`, `shadow-aware`, `bloom`, `ssr`, `motion-blur`, `taa` and
+`vista` packs demonstrate the depth, normal, shadow and previous-frame inputs
+plus multi-resolution named buffers and history. All use
+`format_version = 2`, a shared `screen.vert`, and named buffers where that
+keeps the cost down. They work with `enable_post_processing` on and off.
+`bloom`, `dof`, `motion-blur`, `taa` and `vista` do not read the scene
+G-buffer; `ssao`, `ssr` and `shadow-aware` do.
 
 #### `ssao`
 
@@ -711,6 +721,43 @@ very bright thin geometry can bleed across a depth edge. With
 `enable_post_processing = true` the built-in bloom and this custom bloom stack;
 disable one of them if the result is too strong. The quarter-resolution blur is
 deliberately cheap and can look soft or blocky on very large displays.
+
+#### `vista`
+
+A complete, coherent look rather than a single-effect demo. It uses only the
+depth buffer, the untouched scene and the per-frame sun/sky uniforms, so it
+keeps MSAA/SSAA enabled and does not request the scene G-buffer.
+
+| Pass | Inputs | Output | Notes |
+|---|---|---|---|
+| `ao` | `depth` | `buffer.ao` (scale 0.5) | Reconstructs view-space normals from neighboring depth taps, then tests a 4/8/12-sample hemisphere (low/medium/high). |
+| `ao_blur` | `buffer.ao, depth` | `buffer.ao_blur` (scale 0.5) | 3x3 blur weighted by linear-depth similarity, so occlusion does not bleed across silhouettes. |
+| `extract` | `original` | `buffer.bright` (scale 0.5) | Soft-knee luminance threshold for bloom. `original` is used because the AO passes wrote named buffers. |
+| `blur_h` | `buffer.bright` | `buffer.bloom1` (scale 0.25) | Separable Gaussian; the quality tier selects the tap count (1/3/5 rings). |
+| `blur_v` | `buffer.bloom1` | `buffer.bloom2` (scale 0.25) | Vertical pass with the same quality-scaled kernel. |
+| `composite` | `original, depth, buffer.ao_blur, buffer.bloom2` | screen | AO, atmospheric haze toward `skyColor`, bloom, rain desaturation, exposure, filmic shoulder, contrast, saturation, split-tone warmth, vignette and one-step dither. |
+
+Parameters are grouped in the main-menu editor: `ao_strength`, `ao_radius`,
+`ao_bias`, `bloom_threshold`, `bloom_strength`, `bloom_radius`, `exposure`,
+`contrast`, `saturation`, `warmth`, `filmic`, `vignette`, `haze_strength` and
+`haze_density`. All four texture units of the composite are used (original,
+depth, blurred AO and blurred bloom), so the pack stays at six passes.
+
+Quality tiers:
+
+- low: 4 AO samples, one bloom ring.
+- medium: 8 AO samples, three bloom rings.
+- high: 12 AO samples, five bloom taps.
+
+Limitations: the ambient occlusion is depth-only, so it is an approximation of
+the `ssao` pack: normal reconstruction rejects sky-adjacent axes, but thin
+geometry and very grazing surfaces can still show halos; the depth-aware blur
+keeps this small. Bloom is LDR threshold-and-blur, not physical glare, and the
+1/4-resolution buffers can look soft on very large displays. The haze uses the
+current `skyColor`, so weather/time changes also change the distant tint. The
+filmic shoulder is a soft highlight curve, not a full HDR tone mapper; it works
+with the built-in tone mapping both on and off, but avoid stacking it with a
+second strong filmic grade.
 
 #### `ssr`
 
