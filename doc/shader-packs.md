@@ -147,6 +147,13 @@ The built-in examples are installed in
   and `normal`, with depth/normal validation and edge fade. See
   [Screen-space effect examples](#screen-space-effect-examples) for the
   limitations.
+- `motion-blur`: a screen-space camera motion blur that reconstructs world
+  position from `depth` and reprojects it with `previousViewProjection`. It has
+  no per-object motion vectors; see
+  [Screen-space effect examples](#screen-space-effect-examples).
+- `taa`: temporal smoothing with a `history.frame` buffer, previous-frame
+  reprojection and a 3x3 neighborhood clamp. It is not jittered TAA; see
+  [Screen-space effect examples](#screen-space-effect-examples).
 
 Copy one to `<user>/shaderpacks/` to modify it.
 
@@ -240,6 +247,17 @@ shaderpacks/ssr/
 ├── pack.conf
 ├── screen.vert
 └── ssr.frag         # scene + depth + normal -> screen
+
+shaderpacks/motion-blur/
+├── pack.conf
+├── screen.vert
+└── blur.frag        # scene + depth + previousViewProjection -> screen
+
+shaderpacks/taa/
+├── pack.conf
+├── screen.vert
+├── taa.frag         # scene + depth + history.frame -> buffer.frame
+└── present.frag     # current buffer.frame slot -> screen
 ```
 
 ## File encoding
@@ -423,11 +441,12 @@ render target and do not change the scene G-buffer requirements.
 
 ### Screen-space effect examples
 
-The `ssao`, `dof`, `shadow-aware`, `bloom` and `ssr` packs demonstrate the
-depth, normal and shadow inputs plus multi-resolution named buffers. All use
-`format_version = 2`, a shared `screen.vert`, and named buffers where that keeps
-the cost down. They work with `enable_post_processing` on and off. `bloom` does
-not read the scene G-buffer; `ssao`, `ssr` and `shadow-aware` do.
+The `ssao`, `dof`, `shadow-aware`, `bloom`, `ssr`, `motion-blur` and `taa`
+packs demonstrate the depth, normal, shadow and previous-frame inputs plus
+multi-resolution named buffers and history. All use `format_version = 2`, a
+shared `screen.vert`, and named buffers where that keeps the cost down. They
+work with `enable_post_processing` on and off. `bloom`, `dof`, `motion-blur`
+and `taa` do not read the scene G-buffer; `ssao`, `ssr` and `shadow-aware` do.
 
 #### `ssao`
 
@@ -499,8 +518,8 @@ the shader detects `shadowMapResolution <= 0` and leaves the image unchanged.
 The `ssr`, `ssao` and `shadow-aware` packs request the `normal` G-buffer, so
 MSAA/SSAA are disabled while one of them is active. All depth-based examples
 reject sky pixels with the depth test; the G-buffer does not provide normals
-for sky, clouds or particles. `bloom` does not use the G-buffer and does not
-disable antialiasing.
+for sky, clouds or particles. `bloom`, `dof`, `motion-blur` and `taa` do not
+use the G-buffer and do not disable antialiasing.
 
 #### `bloom`
 
@@ -566,6 +585,71 @@ MSAA/SSAA are disabled while it is active. Raise `steps`/`max_distance` to catch
 more reflections, raise `thickness` if reflections look broken, and lower it if
 surfaces seem to reflect themselves.
 
+#### `motion-blur`
+
+| Pass | Inputs | Output | Notes |
+|---|---|---|---|
+| `blur` | `scene, depth` | screen | Reconstructs the view/world position from depth, projects it with `previousViewProjection`, and samples the current scene along currentUV → previousUV. |
+
+Parameters: `strength` (0..1, how far along the motion vector to sample),
+`samples` (2..16 taps; 4-8 is the mobile-friendly range) and `max_length`
+(upper bound on the blur vector in full-screen UV units). The shader uses
+`projectionInverse` + `modelViewInverse` for the position reconstruction and
+`previousViewProjection` for the reprojection. Sky (`depth >= 0.99999`) and
+sub-pixel deltas are left untouched, so a static camera leaves the image
+unchanged. Taps are weighted toward the current pixel (triangular taper) and
+the blur length is clamped to `max_length` to keep fast turns or teleports from
+smearing across the whole screen.
+
+**Approximation and limitations.** This is a **camera-motion** blur, not a
+per-object motion-vector blur. In a forward renderer there are no velocity
+buffers, so moving entities, particles, water and other animated geometry are
+not tracked by their own motion; only the camera displacement for their depth
+is used. Because the vector points from the current position to the previous
+one, the streak trails toward where the pixel was last frame rather than being
+a symmetric exposure. Sampling the *current* scene along that vector can pull
+foreground and background colors across a depth edge; the sky is skipped but
+thin geometry can still show a halo or double edge. Blur vectors that leave the
+screen are clamped to the border, so edge pixels can smear along the screen
+border. The reprojection also
+assumes the engine's visible-world offset did not jump; a single frame around a
+camera-offset step can contain a wrong vector, which is why `max_length` exists.
+Works with `enable_post_processing` on and off and does not request the
+G-buffer, so it does not disable MSAA/SSAA.
+
+#### `taa`
+
+| Pass | Inputs | Output | Notes |
+|---|---|---|---|
+| `taa` | `scene, depth, history.frame` | `buffer.frame` (history) | Reprojects last frame's result with `previousViewProjection`, clamps it to the current 3x3 neighborhood, and blends it with the current scene. |
+| `present` | `scene` | screen | Copies the freshly written `buffer.frame` slot to the screen. |
+
+`buffer.frame` is a full-resolution RGBA8 history buffer. Inputs named
+`buffer.frame` / `history.frame` read the previous slot, the pass writes the
+current slot, and the two slots are swapped at the end of the frame. The
+`present` pass reads `scene`, which resolves to the current slot written by the
+previous named-output pass; reading `buffer.frame` there would resolve to the
+previous-frame slot instead. The blend parameter is `blend` (0..0.95, history
+weight). At `0` the pass is a copy of the current scene.
+
+**It is temporal smoothing/denoising, not full TAA antialiasing.** The engine
+does not jitter the camera projection for shader packs (the `taaJitter` uniform
+is fixed at `(0, 0)`), so this pass cannot add the sub-pixel samples that make
+real TAA resolve aliasing. It can smooth flicker from noisy screen-space
+effects and converges to a stable image on a static scene, but it does not
+remove aliasing that is already present. There are also no per-object motion
+vectors: reprojection handles camera motion, and the 3x3 min/max clamp limits
+ghosting from stale or disoccluded history, but moving edges can still ghost
+when `blend` is high. The clamp also acts as a mild edge-preserving filter on a
+static image: the result is perfectly stable frame to frame, but fine
+high-frequency texture detail can soften slightly, especially at high `blend`.
+Sky pixels are passed through, out-of-screen and behind-camera reprojections
+fall back to the current scene, and a history buffer that was never written is
+clamped to the neighborhood on the first frame.
+After a teleport, world change or render-target resize the history may briefly
+contain stale content; lower `blend` if that is visible. The pack does not
+request the G-buffer, so it does not disable MSAA/SSAA.
+
 ### Buffer and texture keys
 
 Named buffers are real render targets: `buffer.<name>.scale/format/filter/wrap/clear`
@@ -573,9 +657,26 @@ control their target and sampling. A pass writes one with
 `pass.<name>.output = buffer.<name>`. `history = true` allocates a second slot:
 inputs read the previous slot, outputs write the current slot, and both are
 swapped at the end of the frame. Reading a history buffer that was never
-written is undefined; fade it in instead of relying on initial contents.
-Multiple render targets for pack *outputs* are not implemented yet; the scene
-G-buffer above is.
+written is undefined; fade it in or clamp it instead of relying on initial
+contents. Multiple render targets for pack *outputs* are not implemented yet;
+the scene G-buffer above is.
+
+**History semantics.** For a buffer with `history = true`:
+
+- every input reference to `buffer.<name>` or `history.<name>` samples the
+  **previous-frame** slot;
+- `pass.<name>.output = buffer.<name>` writes the **current** slot, which is
+  readable by later passes through `scene` (the previous pass output) but not
+  through `buffer.<name>` until the swap;
+- a `SwapTexturesStep` swaps the two slots after the last pack pass;
+- both slots are recreated when the render targets are resized, so their
+  contents are undefined after a resize;
+- a teleport or world change does not necessarily recreate the pipeline, so the
+  slots can hold stale frames. Treat history as invalid for the first frames
+  after a resize, teleport or world change and clamp or fade it in.
+
+The `taa` example uses exactly this: `taa` writes `buffer.frame`, `present`
+reads it through `scene`, and the next frame reads it through `history.frame`.
 
 | Key | Value |
 |---|---|
@@ -1018,6 +1119,10 @@ The engine sets these uniforms for every pass:
 | `cameraPosition` | `vec3` | Camera position in world units. |
 | `cameraOffset` | `vec3` | Visible world center / camera offset in world units. |
 | `previousCameraPosition` | `vec3` | Camera position of the previous frame. |
+| `previousViewMatrix` | `mat4` | View matrix of the previous frame. |
+| `previousProjectionMatrix` | `mat4` | Projection matrix of the previous frame. |
+| `previousViewProjection` | `mat4` | `previousProjectionMatrix * previousViewMatrix`; reprojects a current world position into the previous screen. On the first frame it equals the current matrix. |
+| `taaJitter` | `vec2` | Always `(0, 0)`. Camera jitter for real TAA is not implemented; packs must treat this as temporal-smoothing only. |
 | `dayLight` | `vec3` | Current daylight color. |
 | `viewMatrix` | `mat4` | World-to-view matrix. |
 | `projectionMatrix` | `mat4` | View-to-clip matrix. |
@@ -1049,6 +1154,17 @@ Some Luanti concepts do not exist, so `rainStrength`, `wetness`,
 `moonPhase`, `blindness`, `nightVision` and similar uniforms are neutral
 placeholders rather than simulated values. The shadow uniforms are safe
 defaults (zero/identity) when shadows are disabled.
+
+The previous-frame matrices are shared by all shaders and refreshed once per
+animation time, so every pass in a frame sees the same previous state. On the
+first frame `previousViewMatrix`, `previousProjectionMatrix` and
+`previousViewProjection` equal the current ones, which means no motion. The
+matrices are reconstructed from the camera node, so the camera's visible-world
+offset is part of the transform; a discrete offset step while walking can
+produce a one-frame reprojection error. Clamp motion vectors or history
+contributions if that matters. Multi-pass temporal packs should also treat
+history as invalid for the first frames after a resize, teleport or world
+change, because the slots can be cleared or contain stale content.
 
 Version 2 pack-level `uniform.<name>` constants are also available to pass
 shaders as `u_<name>`. Pass-scoped `pass.<name>.uniform.<name>` constants work
@@ -1127,6 +1243,14 @@ void main(void)
   two depth taps for normal validation). Lower `steps`, `max_distance` or
   `strength` on slower GPUs; the effect is conservative and leaves pixels
   unchanged when no stable hit is found.
+- `motion-blur` is one full-resolution pass with one depth tap plus `samples`
+  scene taps and `samples - 1` depth taps. Drop `samples` to 4 on mobile GPUs;
+  a static camera still costs the reprojection and returns early, so the
+  effect is mostly paid only while the camera moves.
+- `taa` is two full-resolution draws: 8 neighbor taps for the 3x3 clamp plus
+  one history tap, then a copy. It also allocates one extra full-resolution
+  RGBA8 history slot. It is cheap per pixel but adds bandwidth; it is intended
+  as a denoiser companion to SSAO/SSR rather than an antialiasing replacement.
 
 ## Troubleshooting
 
@@ -1180,6 +1304,17 @@ void main(void)
 - `bloom` does not need the G-buffer. If the effect is invisible, lower
   `threshold` or raise `strength`; if it is too strong, remember that the
   built-in bloom may also be active when `enable_post_processing = true`.
+- `motion-blur` is invisible for a static camera by design (the reprojection
+  vector is zero). It only blurs camera motion, not moving entities; there are
+  no per-object motion vectors. If a fast turn smears too far, lower
+  `max_length` or `strength`. A one-frame streak across the whole screen right
+  after a teleport or camera-offset step is the expected reprojection
+  approximation.
+- `taa` is temporal smoothing, not jittered TAA antialiasing: do not expect it
+  to remove aliasing. If moving edges ghost, lower `blend`; if the image
+  flickers, raise it. The first frame after entering a world, a teleport or a
+  resize can read stale history; the 3x3 clamp limits it but does not eliminate
+  it. Lower `blend` if that is visible.
 - A pack texture that does not appear is usually missing from the pack, has an
   invalid relative path, or is not declared. Check the warning in the log and
   the sampler name (`u_texture_<name>` or `texture_<name>`). A pass can use at
