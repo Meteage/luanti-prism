@@ -72,6 +72,14 @@ and lets you enable a pack with one click or disable shaders entirely with
 **Disable shaders**. **Refresh** rescans both directories, and **Open folder**
 opens (and creates, if needed) `<user>/shaderpacks/`.
 
+Each card has an info button, and the active pack also has a **Details**
+action. The details panel shows the format version, pass/buffer/texture/parameter
+counts, and a pre-flight check of `pack.conf`: missing shader or texture files,
+undeclared buffer or texture references, invalid `format_version`, unknown
+program categories and similar configuration mistakes. This check reads files
+only; GLSL compilation still happens when the world is entered, so a pack can
+pass the pre-flight view and still fail to compile.
+
 The tab only scans when it is opened or refreshed. Pack changes are applied
 when you enter a world, because the post-processing pipeline is created at
 that point; you do not need to restart the engine.
