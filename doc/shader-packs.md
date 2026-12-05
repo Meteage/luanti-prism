@@ -141,6 +141,12 @@ The built-in examples are installed in
   applies an additional shadow-map-guided darkening. See
   [Screen-space effect examples](#screen-space-effect-examples) for the
   approximation and limitations.
+- `bloom`: a custom threshold → downsample → separable blur → composite bloom
+  chain built from named buffers at half and quarter resolution.
+- `ssr`: a conservative screen-space reflection raymarch from `scene`, `depth`
+  and `normal`, with depth/normal validation and edge fade. See
+  [Screen-space effect examples](#screen-space-effect-examples) for the
+  limitations.
 
 Copy one to `<user>/shaderpacks/` to modify it.
 
@@ -222,6 +228,18 @@ shaderpacks/shadow-aware/
 ├── pack.conf
 ├── screen.vert
 └── shadow.frag      # scene + depth + shadow + normal -> screen
+
+shaderpacks/bloom/
+├── pack.conf
+├── screen.vert
+├── extract.frag     # scene -> buffer.bright (1/2)
+├── blur.frag        # bright/blur1 -> buffer.blur1/blur2 (1/4, used twice)
+└── composite.frag   # original + buffer.blur2 -> screen
+
+shaderpacks/ssr/
+├── pack.conf
+├── screen.vert
+└── ssr.frag         # scene + depth + normal -> screen
 ```
 
 ## File encoding
@@ -405,10 +423,11 @@ render target and do not change the scene G-buffer requirements.
 
 ### Screen-space effect examples
 
-The `ssao`, `dof` and `shadow-aware` packs demonstrate the depth, normal and
-shadow inputs. All three use `format_version = 2`, a shared `screen.vert`, and
-a named half-resolution buffer where that keeps the cost down. They work with
-`enable_post_processing` on and off.
+The `ssao`, `dof`, `shadow-aware`, `bloom` and `ssr` packs demonstrate the
+depth, normal and shadow inputs plus multi-resolution named buffers. All use
+`format_version = 2`, a shared `screen.vert`, and named buffers where that keeps
+the cost down. They work with `enable_post_processing` on and off. `bloom` does
+not read the scene G-buffer; `ssao`, `ssr` and `shadow-aware` do.
 
 #### `ssao`
 
@@ -477,10 +496,75 @@ extends shadows rather than replacing the shadow renderer. With shadows off,
 the engine binds the scene color to the `shadow` input and logs one warning;
 the shader detects `shadowMapResolution <= 0` and leaves the image unchanged.
 
-The pack requests the `normal` G-buffer, so MSAA/SSAA are disabled while it is
-active. All three examples reject sky pixels with the depth test; the G-buffer
-does not provide normals for sky, clouds or particles. A screen-space
-reflection (`ssr`) example is not included in this set.
+The `ssr`, `ssao` and `shadow-aware` packs request the `normal` G-buffer, so
+MSAA/SSAA are disabled while one of them is active. All depth-based examples
+reject sky pixels with the depth test; the G-buffer does not provide normals
+for sky, clouds or particles. `bloom` does not use the G-buffer and does not
+disable antialiasing.
+
+#### `bloom`
+
+A four-pass custom bloom chain built entirely from named buffers. It does not
+read the scene G-buffer, so it also works on drivers without MRT as long as
+render-to-texture is available.
+
+| Pass | Inputs | Output | Notes |
+|---|---|---|---|
+| `extract` | `scene` | `buffer.bright` (scale 0.5) | Soft-knee luminance threshold. Keeps only pixels above `threshold`. |
+| `blur_h` | `buffer.bright` | `buffer.blur1` (scale 0.25) | 9-tap separable horizontal blur; also downsamples the chain to one quarter resolution. |
+| `blur_v` | `buffer.blur1` | `buffer.blur2` (scale 0.25) | 9-tap vertical blur. |
+| `composite` | `original, buffer.blur2` | screen | Adds the blurred bright buffer to the untouched scene. `original` is used because the previous passes wrote named buffers. |
+
+Parameters: `threshold` (luminance cutoff), `strength` (amount added back) and
+`radius` (tap-spacing multiplier). The same `blur.frag` is used by both blur
+passes; a pass-scoped `direction` uniform selects the axis, and `texelSize0`
+follows the input buffer resolution. The buffers are RGBA8 to stay cheap on
+mobile GPUs.
+
+Limitations: this is a threshold-and-blur (LDR) bloom approximation, not a
+physically based glare model. Bright and blur buffers are RGBA8, so values above
+1.0 clamp, and only brightness that is already present in the input image can
+bloom. There are no lens dirt, anamorphic streaks or depth-aware rejection, so
+very bright thin geometry can bleed across a depth edge. With
+`enable_post_processing = true` the built-in bloom and this custom bloom stack;
+disable one of them if the result is too strong. The quarter-resolution blur is
+deliberately cheap and can look soft or blocky on very large displays.
+
+#### `ssr`
+
+| Pass | Inputs | Output | Notes |
+|---|---|---|---|
+| `ssr` | `scene, depth, normal` | screen | Reconstructs the view-space position, reflects the view ray around the normal, and marches it through the depth buffer with up to 24 samples. |
+
+Parameters: `strength` (0..1 maximum reflection contribution), `steps` (4..24
+depth-buffer samples), `thickness` (how close the ray must pass to a surface to
+count as a hit, in nodes) and `max_distance` (ray length in nodes). The shader
+uses `projectionInverse` to reconstruct positions and `projectionMatrix` to
+project each ray step back to the screen. A hit is accepted only when the
+sampled surface is within `thickness` of the ray, lies between the ray origin
+and the current step, and has a G-buffer normal that faces the ray. This rejects
+self-hits, back-faces and invalid normals. The primary pixel's normal is also
+compared with a normal derived from neighboring depth taps, so stale normals
+from transparent or non-G-buffer passes are skipped instead of producing a
+reflection from a bogus direction. Hits fade out near the screen border and
+with ray distance; Schlick-style Fresnel makes the effect strongest at grazing
+angles.
+
+Limitations: this is a single-pass **screen-space** raymarch, not a ray-traced
+or planar reflection renderer. Geometry that is off-screen, behind the camera
+or hidden by the depth buffer cannot be reflected, so reflections stop at the
+screen edge and can stretch when the ray leaves the visible scene. Rays that
+pass through the sky are skipped rather than sampled, so the sky itself is not
+reflected; only geometry with a valid depth and normal is used. There is no
+roughness or blur term, so thin geometry and sharp depth edges can produce
+brief aliasing or a reflection that appears/disappears per pixel. The default
+step count and thickness are conservative: when no stable hit is found the
+pixel is left unchanged, which can make reflections look sparse rather than
+show garbage. Transparent surfaces and particles do not write the G-buffer and
+are not treated as reflective. The pack requests the `normal` G-buffer, so
+MSAA/SSAA are disabled while it is active. Raise `steps`/`max_distance` to catch
+more reflections, raise `thickness` if reflections look broken, and lower it if
+surfaces seem to reflect themselves.
 
 ### Buffer and texture keys
 
@@ -1035,6 +1119,14 @@ void main(void)
   passes small on mobile GPUs.
 - Avoid branching and texture lookups that are not needed. The example
   vignette is a cheap model for a mobile-friendly effect.
+- `bloom` uses four full-screen draws: threshold extraction at half resolution,
+  two 9-tap blurs at quarter resolution and a full-resolution composite. The
+  pass count is fixed, but the buffers are small, so it stays reasonable on
+  mobile GPUs compared with full-resolution blur chains.
+- `ssr` is one full-resolution pass with up to 24 depth-buffer samples (plus
+  two depth taps for normal validation). Lower `steps`, `max_distance` or
+  `strength` on slower GPUs; the effect is conservative and leaves pixels
+  unchanged when no stable hit is found.
 
 ## Troubleshooting
 
@@ -1077,12 +1169,17 @@ void main(void)
   `second_stage`; pre-3D `prepare`/`begin` is Phase 2. A G-buffer pack disables
   MSAA/SSAA for that pack and needs a driver with MRT plus a compatibility
   profile (otherwise the inputs fall back to the scene color with a warning).
-- `ssao` and `shadow-aware` read the `normal` G-buffer. If normals or the
-  effect look wrong, check that the driver supports MRT and the compatibility
-  GLSL path, and remember that a G-buffer pack disables MSAA/SSAA. `dof` only
-  needs depth. `shadow-aware` additionally needs `enable_dynamic_shadows`; with
-  shadows off the engine logs one warning and the pack leaves the image
-  unchanged.
+- `ssao`, `ssr` and `shadow-aware` read the `normal` G-buffer. If normals or
+  the effect look wrong, check that the driver supports MRT and the
+  compatibility GLSL path, and remember that a G-buffer pack disables
+  MSAA/SSAA. `dof` only needs depth. `shadow-aware` additionally needs
+  `enable_dynamic_shadows`; with shadows off the engine logs one warning and
+  the pack leaves the image unchanged. `ssr` leaves pixels without a valid hit
+  unchanged; raise `steps`/`max_distance` or `thickness` if it looks too
+  sparse.
+- `bloom` does not need the G-buffer. If the effect is invisible, lower
+  `threshold` or raise `strength`; if it is too strong, remember that the
+  built-in bloom may also be active when `enable_post_processing = true`.
 - A pack texture that does not appear is usually missing from the pack, has an
   invalid relative path, or is not declared. Check the warning in the log and
   the sampler name (`u_texture_<name>` or `texture_<name>`). A pass can use at

@@ -154,6 +154,10 @@ class GameGlobalShaderUniformSetter : public IShaderUniformSetter
 
 	// Previous frame.
 	CachedPixelShaderSetting<float, 3> m_previous_camera_position{"previousCameraPosition"};
+	CachedPixelShaderSetting<float, 16> m_previous_view_matrix{"previousViewMatrix"};
+	CachedPixelShaderSetting<float, 16> m_previous_projection_matrix{"previousProjectionMatrix"};
+	CachedPixelShaderSetting<float, 16> m_previous_view_projection{"previousViewProjection"};
+	CachedPixelShaderSetting<float, 2> m_taa_jitter{"taaJitter"};
 
 	GameUI *m_game_ui;
 	float m_last_animation_time = -1.0f;
@@ -320,17 +324,51 @@ public:
 			return;
 		m_last_animation_time = animation_time;
 
-		// One shared frame counter so that all shaders agree on the value.
-		static float s_last_frame_time = -1.0f;
-		static int s_frame_counter = 0;
-		if (animation_time != s_last_frame_time) {
-			s_last_frame_time = animation_time;
-			++s_frame_counter;
-		}
-
 		Camera *camera = m_client->getCamera();
 		scene::ICameraSceneNode *camera_node = camera ? camera->getCameraNode() : nullptr;
 		const v3f camera_position = camera ? camera->getPosition() : v3f();
+
+		// Camera/screen matrices. These are needed below for the shared
+		// previous-frame state, so they are computed before it is updated.
+		core::matrix4 projection;
+		core::matrix4 view;
+		if (camera_node) {
+			projection = camera_node->getProjectionMatrix();
+			view = camera_node->getViewMatrix();
+		} else {
+			projection.makeIdentity();
+			view.makeIdentity();
+		}
+
+		// One shared frame counter and previous-frame matrix set so that all
+		// shaders agree on the values. Whichever shader calls us first after
+		// the animation time changed updates the state; the rest reuse it.
+		static float s_last_frame_time = -1.0f;
+		static int s_frame_counter = 0;
+		static bool s_have_prev_matrices = false;
+		static core::matrix4 s_last_view;
+		static core::matrix4 s_last_projection;
+		static core::matrix4 s_prev_view;
+		static core::matrix4 s_prev_projection;
+		static core::matrix4 s_prev_view_projection;
+		if (animation_time != s_last_frame_time) {
+			s_last_frame_time = animation_time;
+			++s_frame_counter;
+			if (s_have_prev_matrices) {
+				s_prev_view = s_last_view;
+				s_prev_projection = s_last_projection;
+			} else {
+				// First frame: previous == current, i.e. no motion.
+				s_prev_view = view;
+				s_prev_projection = projection;
+				s_have_prev_matrices = true;
+			}
+			s_last_view = view;
+			s_last_projection = projection;
+			// previousViewProjection = previousProjection * previousView
+			s_prev_view_projection = s_prev_projection;
+			s_prev_view_projection *= s_prev_view;
+		}
 
 		// previousCameraPosition: the camera position of the previous frame.
 		if (!m_have_camera_position) {
@@ -341,16 +379,6 @@ public:
 		}
 		m_last_camera_position = camera_position;
 
-		// Camera/screen matrices.
-		core::matrix4 projection;
-		core::matrix4 view;
-		if (camera_node) {
-			projection = camera_node->getProjectionMatrix();
-			view = camera_node->getViewMatrix();
-		} else {
-			projection.makeIdentity();
-			view.makeIdentity();
-		}
 		core::matrix4 projection_inverse = projection;
 		projection_inverse.makeInverse();
 		core::matrix4 model_view_inverse = view;
@@ -360,6 +388,11 @@ public:
 		m_projection_inverse.set(projection_inverse, services);
 		m_view_matrix.set(view, services);
 		m_model_view_inverse.set(model_view_inverse, services);
+
+		m_previous_view_matrix.set(s_prev_view, services);
+		m_previous_projection_matrix.set(s_prev_projection, services);
+		m_previous_view_projection.set(s_prev_view_projection, services);
+		m_taa_jitter.set(v2f(0.0f, 0.0f), services);
 
 		float near_value = camera_node ? camera_node->getNearValue() : 0.1f;
 		float far_value = camera_node ? camera_node->getFarValue() : 1000.0f;
