@@ -251,7 +251,8 @@ vignette.uniform.strength = 0.7
 - `<pass>.inputs`: comma-separated list of inputs. `scene` is the previous
   pass output (or the built-in final image for the first pass); `original` is
   always the built-in final image from before any pack pass; `depth` is the
-  scene depth texture. Defaults to `scene`.
+  scene depth texture; `shadow` is the shadow map (`shadowColor` the colored
+  shadow map when colored shadows are enabled). Defaults to `scene`.
 
 Use `original` when a later pass needs the unmodified image, for example to mix
 a blurred copy back over the sharp scene.
@@ -296,7 +297,7 @@ the tables below mark what is usable today.
 | `pass.<name>.vertex` | GLSL file | Implemented. |
 | `pass.<name>.fragment` | GLSL file | Implemented. |
 | `pass.<name>.scale` | number, `0.25` to `1.0` | Implemented. |
-| `pass.<name>.inputs` | comma-separated inputs | Implemented for `scene`, `original`, `depth`, `normal`, `light`, `material`, `buffer.<name>` and `history.<name>`. |
+| `pass.<name>.inputs` | comma-separated inputs | Implemented for `scene`, `original`, `depth`, `normal`, `light`, `material`, `shadow`, `shadowColor`, `buffer.<name>` and `history.<name>`. |
 | `pass.<name>.stage` | `prepare`, `begin`, `deferred`, `composite`, `final`, `end` | Implemented as ordering inside the pack chain. All stages still run after `second_stage`; pre-3D prepare/begin needs the Phase 2 stage graph. |
 | `pass.<name>.clear` | `true` / `false` | Implemented. |
 | `pass.<name>.blend` | `off`, `alpha`, `add` | Implemented. |
@@ -332,8 +333,31 @@ engine logs a warning and the pass reads the scene color instead. MSAA/SSAA are
 disabled for a pack that uses the G-buffer in this phase; FXAA and the other
 post-processing steps still work. The G-buffer carries no shadow term and no
 G-buffer output for sky/cloud/particle shaders, so composite effects should use
-depth to reject the sky and sample the shadow texture when they need shadows.
-`shadow` is reserved for the later shadow-input task.
+depth to reject the sky and sample the `shadow` input when they need shadows.
+
+### Shadow map inputs
+
+`pass.<name>.inputs = scene, shadow` binds the shadow renderer's merged shadow
+map to the second input, so a pass samples it with the usual texture unit
+(`texture1` here) like any other input. `shadow` is sampled with nearest
+filtering; no bilinear filtering is applied. The texture is the same data the
+built-in material shaders sample (`ShadowMapSampler`): a 2D shadow map where
+the red channel is the stored depth. The shadow map is owned by the shadow
+renderer, not by the pack pipeline, so it is not allocated for packs that do
+not request it.
+
+The engine provides the matching per-frame uniforms to pass shaders:
+`shadowViewProj` (`mat4`), `shadowLightPosition` (`vec3`),
+`shadowMapResolution` (`float`), `shadowDistance` (`float`) and `shadowBias`
+(`float`). When shadows are disabled or unsupported, including at night when
+the shadow renderer temporarily deactivates, the slot points at the scene
+color and the engine logs a warning once per pack; passes keep running instead
+of sampling an unallocated texture.
+
+`shadowColor` is available when `shadow_map_color = true` and exposes the
+separate colored shadow map; with colored shadows off it falls back to the
+regular `shadow` map. Requests for `shadow` or `shadowColor` do not allocate a
+render target and do not change the scene G-buffer requirements.
 
 ### Buffer and texture keys
 

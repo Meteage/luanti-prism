@@ -7,6 +7,7 @@
 #include <IrrlichtDevice.h> // used in all render/*.cpp
 #include <IVideoDriver.h> // used in all render/*.cpp
 
+#include <map>
 #include <vector>
 #include <memory>
 #include <string>
@@ -129,6 +130,20 @@ public:
 	 */
 	void setTexture(u8 index, v2f scale_factor, const std::string& name, video::ECOLOR_FORMAT format, bool clear = false, u8 msaa = 0);
 
+	/**
+	 * Attach a texture owned by another subsystem (for example the shadow
+	 * renderer) to the given slot.
+	 *
+	 * External textures are never allocated, resized, swapped or deleted by
+	 * the TextureBuffer; they are returned by getTexture() until the slot is
+	 * cleared with a null texture. The caller must keep the pointer valid for
+	 * as long as it is bound (or refresh it every frame).
+	 *
+	 * @param index index of the texture
+	 * @param texture texture owned by the driver or another subsystem
+	 */
+	void setExternalTexture(u8 index, video::ITexture *texture);
+
 	virtual u8 getTextureCount() override { return m_textures.size(); }
 	virtual video::ITexture *getTexture(u8 index) override;
 	virtual void reset(PipelineContext &context) override;
@@ -162,6 +177,10 @@ private:
 	video::IVideoDriver *m_driver { nullptr };
 	std::vector<TextureDefinition> m_definitions;
 	core::array<video::ITexture *> m_textures;
+	// Textures owned by other subsystems (for example the shadow map) and
+	// returned by getTexture() instead of the regular slot. They are never
+	// created or deleted here.
+	std::map<u8, video::ITexture *> m_external_textures;
 };
 
 /**

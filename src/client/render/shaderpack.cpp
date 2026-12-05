@@ -8,6 +8,7 @@
 
 #include "client/client.h"
 #include "client/shader.h"
+#include "client/shadows/dynamicshadowsrender.h"
 #include "client/tile.h"
 #include "filesys.h"
 #include "irr_ptr.h"
@@ -52,6 +53,83 @@ class NoOpStep final : public TrivialRenderStep
 {
 public:
 	void run(PipelineContext &) override {}
+};
+
+/**
+ * Bind the shadow renderer's textures to the external slots of a texture
+ * buffer once per frame.
+ *
+ * The shadow renderer is owned by the RenderingCore and is only reachable
+ * through PipelineContext while the pipeline runs; the RenderingCore is
+ * installed after the pipeline is built, so caching the pointers in
+ * appendPasses() would either see the previous core or miss the renderer
+ * entirely. Everything is refreshed here, without allocating.
+ *
+ * When shadows are disabled or unavailable the regular shadow slot points at
+ * the scene color, so a pass never samples an unallocated texture and a pack
+ * keeps working with a one-time warning instead of a black screen.
+ */
+class BindShadowTexturesStep final : public TrivialRenderStep
+{
+public:
+	BindShadowTexturesStep(TextureBuffer *buffer, u8 fallback_slot,
+			bool need_shadow, bool need_color, std::string pack_name,
+			std::string pass_name) :
+			m_buffer(buffer),
+			m_fallback_slot(fallback_slot),
+			m_need_shadow(need_shadow),
+			m_need_color(need_color),
+			m_pack_name(std::move(pack_name)),
+			m_pass_name(std::move(pass_name))
+	{}
+
+	void run(PipelineContext &context) override
+	{
+		ShadowRenderer *renderer = context.shadow_renderer;
+		const bool active = renderer && renderer->is_active();
+		video::ITexture *scene = m_buffer->getTexture(m_fallback_slot);
+		video::ITexture *shadow = active ? renderer->get_texture() : scene;
+
+		if (m_need_shadow)
+			m_buffer->setExternalTexture(TEXTURE_SHADOW, shadow);
+		if (m_need_color) {
+			video::ITexture *color = active ?
+					renderer->getColorTexture() : nullptr;
+			// Colored shadows are opt-in; without them the color slot falls
+			// back to the depth-like regular shadow map.
+			m_buffer->setExternalTexture(TEXTURE_SHADOW_COLOR,
+					color ? color : shadow);
+		}
+
+		if (!active) {
+			// The first frames can run before the shadow renderer has updated
+			// its map (or before the server sent a non-zero intensity). Only
+			// warn after the slot has stayed unavailable for a while, and only
+			// once per pack. A missing renderer (shadows disabled by setting)
+			// warns immediately.
+			if (m_inactive_frames < 1000)
+				++m_inactive_frames;
+			if (!m_warned && (!renderer || m_inactive_frames >= 60)) {
+				m_warned = true;
+				warningstream << "Shader pack \"" << m_pack_name
+					<< "\": shadows are disabled/unavailable; pass \""
+					<< m_pass_name << "\" reads the scene color instead"
+					<< std::endl;
+			}
+		} else {
+			m_inactive_frames = 0;
+		}
+	}
+
+private:
+	TextureBuffer *m_buffer;
+	u8 m_fallback_slot;
+	bool m_need_shadow;
+	bool m_need_color;
+	std::string m_pack_name;
+	std::string m_pass_name;
+	bool m_warned = false;
+	u32 m_inactive_frames = 0;
 };
 
 // Defined below; used by the uniform setters above their definitions.
@@ -2589,6 +2667,18 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 			} else if (input == "depth") {
 				pass.inputs.push_back(Pass::Input::DEPTH);
 				pass.input_buffers.emplace_back();
+			} else if (input == "shadow") {
+				// Shadow map owned by the shadow renderer. It is bound to a
+				// dedicated external slot when the pipeline runs; requesting
+				// it does not allocate any render target or G-buffer data.
+				pass.inputs.push_back(Pass::Input::SHADOW);
+				pass.input_buffers.emplace_back();
+			} else if (input == "shadowColor" || input == "shadow_color") {
+				// Separate color shadow map (only populated when colored
+				// shadows are enabled). Falls back to the regular shadow map
+				// when it is unavailable.
+				pass.inputs.push_back(Pass::Input::SHADOW_COLOR);
+				pass.input_buffers.emplace_back();
 			} else if (input == "normal" || input == "light" ||
 					input == "material") {
 				// Scene G-buffer inputs. Requesting any of them turns on the
@@ -2625,8 +2715,8 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 				pass.input_buffers.push_back(buffer_name);
 			} else {
 				addError("pass \"" + pass_name + "\" has unknown input \"" +
-						input + "\" (expected scene, original, depth, normal, "
-						"light, material or buffer.<name>)");
+						input + "\" (expected scene, original, depth, shadow, "
+						"shadowColor, normal, light, material or buffer.<name>)");
 				return false;
 			}
 		}
@@ -3077,6 +3167,31 @@ RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 	const bool gbuffer_enabled = m_wants_gbuffer &&
 			driver->queryFeature(video::EVDF_MULTIPLE_RENDER_TARGETS);
 
+	// Shadow inputs use external textures owned by the shadow renderer. They
+	// are refreshed by a step before the first pack pass because the renderer
+	// is only reachable through PipelineContext at run time.
+	bool wants_shadow = false;
+	bool wants_shadow_color = false;
+	const Pass *first_shadow_pass = nullptr;
+	for (const Pass &pass : m_passes) {
+		for (Pass::Input input : pass.inputs) {
+			if (input == Pass::Input::SHADOW ||
+					input == Pass::Input::SHADOW_COLOR) {
+				wants_shadow = wants_shadow ||
+						input == Pass::Input::SHADOW;
+				wants_shadow_color = wants_shadow_color ||
+						input == Pass::Input::SHADOW_COLOR;
+				if (!first_shadow_pass)
+					first_shadow_pass = &pass;
+			}
+		}
+	}
+	if (first_shadow_pass) {
+		pipeline->addStep<BindShadowTexturesStep>(buffer, input_texture,
+				wants_shadow, wants_shadow_color, m_name,
+				first_shadow_pass->name);
+	}
+
 	// The input texture is written by the built-in second_stage step.
 	buffer->setTexture(input_texture, scale, "shaderpack_input", color_format);
 
@@ -3164,6 +3279,17 @@ RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 				texture_map.push_back(TEXTURE_DEPTH);
 				input_buffers.push_back(nullptr);
 				break;
+			case Pass::Input::SHADOW:
+				// Bound to the shadow renderer's texture by
+				// BindShadowTexturesStep; falls back to the scene color there
+				// when shadows are unavailable.
+				texture_map.push_back(TEXTURE_SHADOW);
+				input_buffers.push_back(nullptr);
+				break;
+			case Pass::Input::SHADOW_COLOR:
+				texture_map.push_back(TEXTURE_SHADOW_COLOR);
+				input_buffers.push_back(nullptr);
+				break;
 			case Pass::Input::NORMAL:
 			case Pass::Input::LIGHT:
 			case Pass::Input::MATERIAL: {
@@ -3248,7 +3374,11 @@ RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 		// it against exact values. Named buffers use their configured filter
 		// and wrap modes.
 		for (size_t k = 0; k < pass.inputs.size(); ++k) {
-			if (pass.inputs[k] == Pass::Input::DEPTH) {
+			if (pass.inputs[k] == Pass::Input::DEPTH ||
+					pass.inputs[k] == Pass::Input::SHADOW ||
+					pass.inputs[k] == Pass::Input::SHADOW_COLOR) {
+				// Depth and shadow data are exact values; bilinear filtering
+				// would interpolate them across discontinuities.
 				step->setBilinearFilter(k, false);
 				step->setTextureWrap(k, false);
 			} else if (pass.inputs[k] == Pass::Input::NORMAL ||

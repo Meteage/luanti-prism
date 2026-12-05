@@ -35,6 +35,14 @@ constexpr u8 TEXTURE_GBUFFER_NORMAL = 32;
 constexpr u8 TEXTURE_GBUFFER_LIGHT = 33;
 constexpr u8 TEXTURE_GBUFFER_MATERIAL = 34;
 
+// External scene textures bound to pack passes (Phase 2 Wave 2B). Unlike the
+// G-buffer slots these are not render targets owned by the TextureBuffer:
+// they are pointers into the shadow renderer, refreshed every frame by a small
+// pipeline step. Slot 35 is the merged shadow map, slot 36 the separate color
+// shadow map used when colored shadows are enabled.
+constexpr u8 TEXTURE_SHADOW = 35;
+constexpr u8 TEXTURE_SHADOW_COLOR = 36;
+
 // Depth texture of the scene, matches addPostProcessing() and the pack-only
 // pipeline.
 constexpr u8 TEXTURE_DEPTH = 1;
@@ -77,6 +85,11 @@ static_assert(TEXTURE_GBUFFER_NORMAL > 23 &&
 		TEXTURE_GBUFFER_MATERIAL < TEXTURE_BUFFER_BASE,
 		"G-buffer slots must be contiguous and must not overlap the built-in, "
 		"scene, ping-pong or named buffer slots");
+static_assert(TEXTURE_SHADOW == TEXTURE_GBUFFER_MATERIAL + 1 &&
+		TEXTURE_SHADOW_COLOR == TEXTURE_SHADOW + 1 &&
+		TEXTURE_SHADOW_COLOR < TEXTURE_BUFFER_BASE,
+		"shadow slots must follow the G-buffer slots and must not overlap the "
+		"built-in, scene, ping-pong or named buffer slots");
 
 // Slot of the current (write) texture of the buffer at the given index.
 constexpr u8 getBufferSlot(size_t index)
@@ -370,9 +383,11 @@ private:
 	{
 		// SCENE is the previous pass output (or the built-in final image for
 		// the first pass); ORIGINAL is always the built-in final image;
-		// NORMAL/LIGHT/MATERIAL sample the scene G-buffer attachments; BUFFER
-		// refers to the name stored in input_buffers at the same index.
-		enum class Input { SCENE, ORIGINAL, DEPTH, NORMAL, LIGHT, MATERIAL, BUFFER };
+		// NORMAL/LIGHT/MATERIAL sample the scene G-buffer attachments; SHADOW
+		// and SHADOW_COLOR sample the shadow renderer's external textures;
+		// BUFFER refers to the name stored in input_buffers at the same index.
+		enum class Input { SCENE, ORIGINAL, DEPTH, NORMAL, LIGHT, MATERIAL,
+				SHADOW, SHADOW_COLOR, BUFFER };
 
 		// Stage order is applied inside the pack chain. All stages still run
 		// after the built-in second_stage; pre-3D prepare/begin semantics need

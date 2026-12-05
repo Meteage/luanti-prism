@@ -22,9 +22,24 @@ TextureBuffer::~TextureBuffer()
 
 video::ITexture *TextureBuffer::getTexture(u8 index)
 {
+	auto external = m_external_textures.find(index);
+	if (external != m_external_textures.end())
+		return external->second;
 	if (index >= m_textures.size())
 		return nullptr;
 	return m_textures[index];
+}
+
+
+void TextureBuffer::setExternalTexture(u8 index, video::ITexture *texture)
+{
+	if (texture) {
+		m_external_textures[index] = texture;
+	} else {
+		auto external = m_external_textures.find(index);
+		if (external != m_external_textures.end())
+			m_external_textures.erase(external);
+	}
 }
 
 
@@ -84,6 +99,11 @@ void TextureBuffer::reset(PipelineContext &context)
 
 	// change textures to match definitions
 	for (u32 i = 0; i < m_definitions.size(); i++) {
+		// External slots are owned by another subsystem (for example the
+		// shadow renderer); never allocate or resize a render target for them.
+		if (m_external_textures.find((u8)i) != m_external_textures.end())
+			continue;
+
 		video::ITexture **ptr = &m_textures[i];
 		ensureTexture(ptr, m_definitions[i], context);
 		if (m_definitions[i].valid && !*ptr) {

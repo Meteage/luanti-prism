@@ -80,6 +80,13 @@ public:
 		return shadowMapTextureFinal;
 	}
 
+	/// Texture holding the colored shadow map, or nullptr when colored
+	/// shadows (`shadow_map_color`) are disabled.
+	video::ITexture *getColorTexture() const
+	{
+		return shadowMapTextureColors;
+	}
+
 
 	bool is_active() const { return m_shadows_enabled && shadowMapTextureFinal != nullptr; }
 	void setTimeOfDay(float isDay) { m_time_day = isDay; };
