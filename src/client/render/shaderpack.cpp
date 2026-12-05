@@ -2246,8 +2246,17 @@ bool ShaderPack::loadFromSetting(Client *client)
 				new ShaderPackUniformSetter(std::move(pass_uniforms[i]),
 						std::move(samplers)));
 
+		// A pass with N >= 2 named outputs writes them through MRT. The
+		// constant tells the shader header to declare the extra fragment
+		// outputs and to define the portable SHADERPACK_OUT* macros.
+		ShaderConstants pass_constants;
+		if (pass.output_buffers.size() >= 2) {
+			pass_constants["SHADERPACK_MRT_OUTPUTS"] =
+					(int)pass.output_buffers.size();
+		}
+
 		try {
-			pass.shader_id = source->getShader(shader_name, ShaderConstants{},
+			pass.shader_id = source->getShader(shader_name, pass_constants,
 					video::EMT_TRANSPARENT_ALPHA_CHANNEL_REF, setter.get());
 		} catch (const std::exception &e) {
 			addError("failed to compile pass \"" + pass.name + "\": " +
@@ -2849,6 +2858,13 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 			addError("pass \"" + pass_name + "\" has an empty output list");
 			return false;
 		}
+		if (outputs.size() > MAX_MRT_OUTPUTS) {
+			addError("pass \"" + pass_name + "\" configures " +
+					std::to_string(outputs.size()) + " outputs, but at most " +
+					std::to_string(MAX_MRT_OUTPUTS) + " render targets are "
+					"supported per pass");
+			return false;
+		}
 		for (std::string output : outputs) {
 			if (str_starts_with(output, "buffer."))
 				output = output.substr(7);
@@ -2858,25 +2874,53 @@ bool ShaderPack::loadPass(const std::string &pack_dir,
 						"\"");
 				return false;
 			}
-			const bool implicit = output == "color" ||
-					output == "normal" || output == "light" ||
-					output == "material" || output == "depth" ||
-					output == "shadow" || output == "history";
-			if (implicit && m_buffers.find(output) == m_buffers.end()) {
-				addUnsupported("pass \"" + pass_name + "\" output \"" + output +
-						"\" is an implicit G-buffer target; only declared "
-						"buffer.<name> outputs are rendered in Phase 1");
-			} else if (m_buffers.find(output) == m_buffers.end()) {
-				addWarning("pass \"" + pass_name + "\" output references "
-						"undeclared buffer \"" + output + "\"");
+			// Only declared buffers can be pack outputs. The implicit scene
+			// G-buffer names (color/normal/light/material/...) are written by
+			// the built-in material shaders, not by full-screen pack passes.
+			if (m_buffers.find(output) == m_buffers.end()) {
+				const bool implicit = output == "color" ||
+						output == "normal" || output == "light" ||
+						output == "material" || output == "depth" ||
+						output == "shadow" || output == "history";
+				if (implicit) {
+					addError("pass \"" + pass_name + "\" output \"" + output +
+							"\" is an implicit G-buffer target; only "
+							"declared buffer.<name> outputs are valid");
+				} else {
+					addError("pass \"" + pass_name + "\" output references "
+							"undeclared buffer \"" + output + "\"");
+				}
+				return false;
+			}
+			if (std::find(pass.output_buffers.begin(),
+					pass.output_buffers.end(), output) !=
+					pass.output_buffers.end()) {
+				addError("pass \"" + pass_name +
+						"\" lists output buffer \"" + output +
+						"\" more than once");
+				return false;
 			}
 			pass.output_buffers.push_back(std::move(output));
 		}
+
+		// All attachments of one framebuffer must have the same size. The
+		// buffers' scales are relative to the screen, so requiring the same
+		// scale is equivalent to requiring the same dimensions.
 		if (pass.output_buffers.size() > 1) {
-			addWarning("pass \"" + pass_name + "\" configures " +
-					std::to_string(pass.output_buffers.size()) +
-					" outputs; multiple render targets are Phase 2, using \""
-					+ pass.output_buffers.front() + "\"");
+			const std::string &first_name = pass.output_buffers.front();
+			const float first_scale = m_buffers[first_name].scale;
+			for (const std::string &name : pass.output_buffers) {
+				const float scale = m_buffers[name].scale;
+				if (scale != first_scale) {
+					addError("pass \"" + pass_name + "\" outputs \"" +
+							first_name + "\" with scale " +
+							std::to_string(first_scale) + " and \"" + name +
+							"\" with scale " + std::to_string(scale) +
+							"; all outputs of a pass must have the same "
+							"scale");
+					return false;
+				}
+			}
 		}
 	}
 
@@ -3364,26 +3408,30 @@ RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 			}
 		}
 
-		// Explicit `pass.output = buffer.<name>` uses the buffer's fixed slot
-		// and scale. Multiple outputs need MRT (Phase 2); the parser warned
-		// and only the first entry is used here.
-		const ShaderPackBuffer *named_output = nullptr;
-		size_t named_output_index = 0;
-		if (!pass.output_buffers.empty()) {
-			const std::string &name = pass.output_buffers.front();
+		// Explicit `pass.output = buffer.<name>[, buffer.<name>...]` writes
+		// the named buffers through one MRT framebuffer. The parser already
+		// rejected undeclared names, duplicates, more than four outputs and
+		// mismatched scales; the runtime code still degrades gracefully if
+		// the buffer map changed.
+		std::vector<const ShaderPackBuffer *> named_outputs;
+		std::vector<size_t> named_output_indices;
+		for (const std::string &name : pass.output_buffers) {
 			auto buffer_it = m_buffers.find(name);
 			if (buffer_it != m_buffers.end()) {
-				named_output = &buffer_it->second;
-				named_output_index = buffer_indices[name];
+				named_outputs.push_back(&buffer_it->second);
+				named_output_indices.push_back(buffer_indices[name]);
 			} else {
 				warningstream << "Shader pack \"" << m_name << "\": pass \""
 					<< pass.name << "\" writes unsupported output \"" << name
-					<< "\"; falling back to the ping-pong chain" << std::endl;
+					<< "\"; ignoring it" << std::endl;
 			}
 		}
+		const ShaderPackBuffer *named_output =
+				named_outputs.empty() ? nullptr : named_outputs.front();
 
 		// Pass-level clear wins over the buffer default. Without either, the
-		// pre-v2 behaviour (clear) is kept.
+		// pre-v2 behaviour (clear) is kept. For MRT the first output's default
+		// is used; `pass.clear` clears every attachment of the framebuffer.
 		const bool clear = pass.clear_configured ? pass.clear :
 				(named_output ? named_output->clear : true);
 
@@ -3488,15 +3536,23 @@ RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 					<< "\"" << named_output->name << "\" defines scale "
 					<< named_output->scale << std::endl;
 			}
-			ensure_buffer(*named_output, named_output_index);
-			const u8 output = getBufferSlot(named_output_index);
+			// Attach every named output to one framebuffer. `scene` and
+			// `current` refer to the first attachment after the pass; the
+			// other attachments are read through buffer.<name> inputs.
+			std::vector<u8> output_slots;
+			output_slots.reserve(named_outputs.size());
+			for (size_t o = 0; o < named_outputs.size(); ++o) {
+				ensure_buffer(*named_outputs[o], named_output_indices[o]);
+				output_slots.push_back(
+						getBufferSlot(named_output_indices[o]));
+				if (named_outputs[o]->history)
+					history_written[named_outputs[o]->name] = true;
+			}
 			TextureBufferOutput *out = pipeline->createOwned<
-					TextureBufferOutput>(buffer, output);
+					TextureBufferOutput>(buffer, output_slots);
 			out->setClear(clear);
 			step->setRenderTarget(out);
-			current = output;
-			if (named_output->history)
-				history_written[named_output->name] = true;
+			current = output_slots.front();
 		} else if (is_last_pass && final_target) {
 			// The final pass writes straight to the caller's target (usually
 			// the screen), so allocating a ping-pong texture for it would only

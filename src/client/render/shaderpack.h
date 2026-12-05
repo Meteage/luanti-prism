@@ -65,6 +65,12 @@ constexpr u8 TEXTURE_BUFFER_BASE = 40;
 constexpr u8 MAX_NAMED_BUFFERS = 32;
 constexpr u8 TEXTURE_HISTORY_BASE = TEXTURE_BUFFER_BASE + MAX_NAMED_BUFFERS;
 
+// Maximum number of render targets a single pack pass may write. This is a
+// conservative, portable limit: desktop GL supports more, but four covers the
+// useful G-buffer-style cases and matches the number of attachment slots the
+// shader macros expose.
+constexpr size_t MAX_MRT_OUTPUTS = 4;
+
 static_assert(TEXTURE_BUFFER_BASE > 23,
 		"named buffer slots must not overlap the built-in post-processing slots");
 static_assert(TEXTURE_BUFFER_BASE != TEXTURE_DEPTH &&
@@ -359,8 +365,11 @@ public:
 	 * named `buffer.<name>` read the current slot of a normal buffer and the
 	 * previous slot of a `history = true` buffer. Outputs named
 	 * `buffer.<name>` always write the current slot; history buffers are
-	 * swapped at the end of the frame. Only a single named output is
-	 * supported in Phase 1; additional outputs require the Phase 2 MRT work.
+	 * swapped at the end of the frame. A pass may list up to four declared
+	 * buffers in `pass.<name>.output`; they are attached to one framebuffer
+	 * and written through MRT. The first output becomes the `scene` input of
+	 * the next pass, and every written history buffer is swapped at frame
+	 * end.
 	 *
 	 * The last pass still needs a render target (usually the screen) set by
 	 * the caller, unless it has an explicit named output.

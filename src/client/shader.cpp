@@ -816,6 +816,51 @@ void ShaderSource::generateShader(ShaderInfo &shaderinfo)
 		)";
 	}
 
+	// Pack-pass MRT outputs (Phase 2). A pass with N >= 2 named outputs gets
+	// SHADERPACK_MRT_OUTPUTS=N from the shader source and writes its targets
+	// through the portable SHADERPACK_OUT* macros instead of mixing
+	// gl_FragColor with gl_FragData, which some drivers reject.
+	//
+	// GLSL 3 declares one extra `out` variable per attachment after the first.
+	// The GLSL 1.5 compatibility path (EDT_OPENGL3) and the legacy OpenGL
+	// driver keep using gl_FragData[N]. The scene G-buffer (ENABLE_GBUFFER) is
+	// a separate path used by the material shaders; the #ifndef keeps the
+	// declarations unique if both are ever defined on one shader.
+	{
+		int mrt_outputs = 0;
+		auto mrt_it = input_const.find("SHADERPACK_MRT_OUTPUTS");
+		if (mrt_it != input_const.end()) {
+			if (auto *value = std::get_if<int>(&mrt_it->second))
+				mrt_outputs = *value;
+			else if (auto *value = std::get_if<float>(&mrt_it->second))
+				mrt_outputs = (int)*value;
+		}
+		if (mrt_outputs >= 2) {
+			if (m_have_glsl3) {
+				fragment_header += "#ifndef ENABLE_GBUFFER\n";
+				for (int i = 1; i < mrt_outputs && i < 4; ++i) {
+					fragment_header += "layout(location = " +
+							std::to_string(i) + ") out vec4 "
+							"outFragData" + std::to_string(i) + ";\n";
+				}
+				fragment_header += "#endif\n";
+				fragment_header +=
+						"#define SHADERPACK_OUT0 outFragColor\n";
+				for (int i = 1; i < 4; ++i) {
+					fragment_header += "#define SHADERPACK_OUT" +
+							std::to_string(i) + " outFragData" +
+							std::to_string(i) + "\n";
+				}
+			} else {
+				for (int i = 0; i < 4; ++i) {
+					fragment_header += "#define SHADERPACK_OUT" +
+							std::to_string(i) + " gl_FragData[" +
+							std::to_string(i) + "]\n";
+				}
+			}
+		}
+	}
+
 	// legacy semantic texture name
 	fragment_header += "#define baseTexture texture0\n";
 

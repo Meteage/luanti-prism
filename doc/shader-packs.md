@@ -58,7 +58,7 @@ format only; Iris/OptiFine files are never loaded or emulated.
 | `#include` | Implemented | Pack-relative includes with recursion/size limits, cycle detection and `#line` mapping. See `include-demo`. |
 | Parameters and metadata | Implemented | `uniform.*`, `pass.<name>.uniform.*`, material uniforms and `param.*` metadata for sliders, checkboxes, dropdowns and vector fields, with validation before Apply. See `typed-params`. |
 | History and temporal data | Implemented | `buffer.<name>.history = true` allocates a previous-frame slot that is swapped at the end of the frame. `previousViewMatrix`, `previousProjectionMatrix`, `previousViewProjection` and `previousCameraPosition` provide reprojection state. See `taa` and `motion-blur`. |
-| Pack-pass MRT outputs | Not implemented | A pass writes one target. Listing several names in `pass.<name>.output` logs a warning and only the first target is used. |
+| Pack-pass MRT outputs | Implemented | `pass.<name>.output` accepts up to four declared `buffer.<name>` targets with the same `scale`. The pass shader writes them with the `SHADERPACK_OUT0..3` macros; `scene` reads the first target. See [Pack-pass MRT outputs](#pack-pass-mrt-outputs). |
 | Per-category programs | Not implemented | `program.<category>.*` is reserved but not parsed yet; use `nodes.*` / `objects.*` for material effects. |
 | Pre-3D `prepare` / `begin` stages | Not implemented | `pass.<name>.stage` orders passes inside the pack chain only; every pack pass still runs after the built-in post-processing chain (`second_stage`). |
 | Custom shadow programs | Not implemented | A pack can sample the engine shadow map but cannot replace the shadow rendering programs. |
@@ -419,9 +419,10 @@ and only log a deprecation warning once per pack; they are not rejected.
 Version 2 builds on the same pipeline: a full-screen pass list in `passes`, the
 existing ping-pong textures, and the existing material hooks and replacements.
 It adds named buffers, pass render controls, stage ordering inside the pack
-chain, pack-local textures and a scene G-buffer (`normal` / `light` /
-`material`). Multiple render targets for pack *outputs* are still later work;
-the tables below mark what is usable today.
+chain, pack-local textures, a scene G-buffer (`normal` / `light` /
+`material`) and multi-target pack outputs. A pass may write one target or, with
+`pass.<name>.output = buffer.a, buffer.b`, up to four targets through MRT. The
+tables below mark what is usable today.
 
 ### Version key
 
@@ -444,7 +445,7 @@ the tables below mark what is usable today.
 | `pass.<name>.depth_test` | `off`, `less`, `lequal` | Implemented. |
 | `pass.<name>.depth_write` | `true` / `false` | Implemented. |
 | `pass.<name>.cull` | `off`, `back`, `front` | Implemented. |
-| `pass.<name>.output` | `buffer.<name>` or a comma-separated list | Single named output implemented. Multiple outputs are not implemented; the parser warns and only the first is rendered. |
+| `pass.<name>.output` | `buffer.<name>` or a comma-separated list | Implemented. One or up to four declared buffers; every output of a pass must have the same `scale`. See [Pack-pass MRT outputs](#pack-pass-mrt-outputs). |
 | `pass.<name>.textures` | comma-separated texture names | Implemented. Textures are bound to the units after `pass.<name>.inputs`. |
 | `pass.<name>.uniform.<name>` | constant value | Implemented. |
 
@@ -487,6 +488,81 @@ disabled for a pack that uses the G-buffer in this phase; FXAA and the other
 post-processing steps still work. The G-buffer carries no shadow term and no
 G-buffer output for sky/cloud/particle shaders, so composite effects should use
 depth to reject the sky and sample the `shadow` input when they need shadows.
+
+### Pack-pass MRT outputs
+
+A post-processing pass can write several declared buffers at once:
+
+```ini
+buffer.a.scale = 1.0
+buffer.b.scale = 1.0
+pass.gen.output = buffer.a, buffer.b
+pass.gen.fragment = gen.frag
+```
+
+Rules:
+
+- `pass.<name>.output` accepts one to four buffers. Every name must be a
+  declared `buffer.<name>`; the implicit scene G-buffer names (`color`,
+  `normal`, `light`, `material`, `depth`, `shadow`, `history`) are not valid
+  pack outputs. Undeclared names, duplicates and more than four entries reject
+  the pack with a clear error.
+- All outputs of one pass must have the same `buffer.<name>.scale`; the
+  framebuffer attachments must have identical dimensions. Different `format`,
+  `filter` and `wrap` values are allowed. A mismatch rejects the pass.
+- `pass.<name>.clear` clears **all** attachments of the framebuffer. Without
+  an explicit pass-level value, the first output's `buffer.<name>.clear`
+  default is used.
+- After the pass, `scene` (and the internal "current" texture) refers to the
+  **first** output. Later passes read the other attachments through
+  `buffer.<name>` inputs:
+
+```ini
+pass.composite.inputs = buffer.a, buffer.b
+pass.composite.fragment = composite.frag
+```
+
+- A `history = true` buffer that is written as any of the outputs is swapped
+  at the end of the frame, exactly like a single-output pass.
+- A multi-output pass is a named-output pass. If it is the last pass, the
+  engine does not replace the caller's final target with it and logs the same
+  "last pass writes to a named buffer" warning as for single named outputs.
+- Single-output passes are unchanged and keep using `gl_FragColor` /
+  `outFragColor` without MRT macros.
+
+#### MRT shader convention
+
+A pass with two or more outputs receives the shader constant
+`SHADERPACK_MRT_OUTPUTS = N`. Use the portable macros instead of writing
+`gl_FragColor` or `gl_FragData` directly:
+
+```glsl
+CENTROID_ VARYING_ mediump vec2 varTexCoord;
+
+void main(void)
+{
+	SHADERPACK_OUT0 = vec4(1.0, 0.0, 0.0, 1.0);
+	SHADERPACK_OUT1 = vec4(0.0, 1.0, 0.0, 1.0);
+}
+```
+
+| Macro | GLSL 3 (`#version 300 es`) | GLSL 1.5 compatibility / legacy |
+|---|---|---|
+| `SHADERPACK_OUT0` | `outFragColor` | `gl_FragData[0]` |
+| `SHADERPACK_OUT1` | `outFragData1` | `gl_FragData[1]` |
+| `SHADERPACK_OUT2` | `outFragData2` | `gl_FragData[2]` |
+| `SHADERPACK_OUT3` | `outFragData3` | `gl_FragData[3]` |
+
+The macros are only defined when `SHADERPACK_MRT_OUTPUTS >= 2`. Do not mix
+`gl_FragColor` and `gl_FragData` in the same shader: some drivers reject it.
+Single-output shaders keep using `gl_FragColor` (which is aliased to
+`outFragColor` on GLSL 3) and should not use the macros.
+
+This pack-output MRT path is separate from the **scene G-buffer** described
+above. The G-buffer attachments are written by the built-in node/object
+material shaders (`ENABLE_GBUFFER`) and are read through `normal`, `light` and
+`material` inputs; pack passes cannot write them. Conversely, pack-output MRT
+never enables `ENABLE_GBUFFER` and never changes the 3D scene target.
 
 ### Shadow map inputs
 
@@ -734,13 +810,14 @@ request the G-buffer, so it does not disable MSAA/SSAA.
 ### Buffer and texture keys
 
 Named buffers are real render targets: `buffer.<name>.scale/format/filter/wrap/clear`
-control their target and sampling. A pass writes one with
-`pass.<name>.output = buffer.<name>`. `history = true` allocates a second slot:
-inputs read the previous slot, outputs write the current slot, and both are
-swapped at the end of the frame. Reading a history buffer that was never
-written is undefined; fade it in or clamp it instead of relying on initial
-contents. Multiple render targets for pack *outputs* are not implemented yet;
-the scene G-buffer above is.
+control their target and sampling. A pass writes one or several with
+`pass.<name>.output = buffer.<name>` (see
+[Pack-pass MRT outputs](#pack-pass-mrt-outputs)). `history = true` allocates a
+second slot: inputs read the previous slot, outputs write the current slot, and
+both are swapped at the end of the frame. Reading a history buffer that was
+never written is undefined; fade it in or clamp it instead of relying on
+initial contents. The scene G-buffer and pack-output MRT are separate paths: the
+former is written by the material shaders, the latter by full-screen passes.
 
 **History semantics.** For a buffer with `history = true`:
 
@@ -775,8 +852,8 @@ reads it through `scene`, and the next frame reads it through `history.frame`.
 path safety rules as `#include`, loaded through the video driver when the
 pipeline is built, and kept for the lifetime of the pack. A missing or
 unreadable image logs a warning and that texture is skipped; the rest of the
-pack keeps working. Named buffers and the scene G-buffer are supported now;
-pack-pass MRT outputs are not implemented.
+pack keeps working. Named buffers, the scene G-buffer and pack-pass MRT outputs
+are supported now.
 
 ### Pack textures and LUTs
 
@@ -1438,13 +1515,14 @@ force a G-buffer onto packs that only use `scene` and `depth`.
   version 2 key. A version 1 key that is still read only logs a deprecation
   warning once; it is not an error.
 - `stage`, `clear`, `blend`, `depth_test`, `depth_write`, `cull`, `output`,
-  named `buffer.*` targets, `pass.textures` / `texture.*` and the scene
-  G-buffer (`normal` / `light` / `material`) are implemented. Multiple outputs
-  for pack passes (MRT) are not implemented, and all stages still run after
-  `second_stage`; pre-3D `prepare`/`begin` is not implemented. A G-buffer pack
-  disables MSAA/SSAA for that pack and needs a driver with MRT plus a
-  compatibility profile (otherwise the inputs fall back to the scene color with
-  a warning).
+  named `buffer.*` targets, pack-pass MRT outputs, `pass.textures` /
+  `texture.*` and the scene G-buffer (`normal` / `light` / `material`) are
+  implemented. All stages still run after `second_stage`; pre-3D
+  `prepare`/`begin` is not implemented. A G-buffer pack disables MSAA/SSAA for
+  that pack and needs a driver with MRT plus a compatibility profile (otherwise
+  the inputs fall back to the scene color with a warning). Pack-output MRT
+  needs a driver with multiple render targets as well; use one to four declared
+  buffers with the same `scale` and write them with `SHADERPACK_OUT0..3`.
 - `ssao`, `ssr` and `shadow-aware` read the `normal` G-buffer. If normals or
   the effect look wrong, check that the driver supports MRT and the
   compatibility GLSL path, and remember that a G-buffer pack disables
