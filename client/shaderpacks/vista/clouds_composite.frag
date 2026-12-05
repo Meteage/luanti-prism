@@ -7,6 +7,7 @@
 uniform sampler2D texture0; // graded scene
 uniform sampler2D texture1; // buffer.cloud
 uniform sampler2D texture2; // depth
+uniform sampler2D texture3; // buffer.cloud_shadow
 
 uniform mat4 projectionInverse;
 uniform mat4 modelViewInverse;
@@ -34,6 +35,10 @@ void main(void)
 	vec2 uv = varTexCoord.st;
 	vec3 scene = texture2D(texture0, uv).rgb;
 	vec4 cloud = texture2D(texture1, uv);
+
+	// Soft shadows cast by the lower cloud deck. Sky pixels are 1.0.
+	float cloudShadow = texture2D(texture3, uv).r;
+	scene *= cloudShadow;
 
 	// Sun disc and glow, only on sky pixels. Clouds are composited afterwards,
 	// so they correctly occlude the sun. The engine's own sun sprite remains

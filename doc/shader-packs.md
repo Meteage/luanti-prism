@@ -154,7 +154,7 @@ hardware:
 
 `ssao` and `vista` have no AO sample-count parameter; their counts are selected
 only by the tier. `vista` runs its AO and clouds at half resolution and bloom
-at quarter resolution, so even the high tier stays a nine-pass chain rather
+at quarter resolution, so even the high tier stays a ten-pass chain rather
 than a full-resolution multi-effect stack.
 For `ssr` and `motion-blur`, `steps` / `samples` remain lower user-selected
 maxima, so a pack override such as
@@ -245,7 +245,7 @@ The advanced examples, their cost and limitations at a glance:
 | `taa` | none | 2 full-res passes, full-res history | 3x3/3x3/5x5 clamp and blend scaling | Temporal smoothing, not jittered TAA antialiasing; can ghost |
 | `bloom` | none | 4 passes, 1/2 and 1/4-res buffers | fixed pass count | LDR threshold/blur, not physical glare |
 | `dof` | none | 2 passes, 1/2-res blur | fixed tap count | Single focus distance, no autofocus or true bokeh |
-| `vista` | none | 9 passes, 1/2-res AO/clouds, 1/4-res bloom | 4/8/12 AO samples, 1/3/5 bloom rings, 8/12/18 cloud steps | Depth-only AO and a single volumetric cloud layer; no terrain cloud shadows |
+| `vista` | none | 10 passes, 1/2-res AO/clouds/shadows, 1/4-res bloom | 4/8/12 AO samples, 1/3/5 bloom rings, 8/12/18 low + 4/6/8 high cloud steps | Depth-only AO and two volumetric cloud layers with soft screen-space cloud shadows |
 
 Copy one to `<user>/shaderpacks/` to modify it.
 
@@ -738,9 +738,10 @@ keeps MSAA/SSAA enabled and does not request the scene G-buffer.
 | `blur_h` | `buffer.bright` | `buffer.bloom1` (scale 0.25) | Separable Gaussian; the quality tier selects the tap count (1/3/5 rings). |
 | `blur_v` | `buffer.bloom1` | `buffer.bloom2` (scale 0.25) | Vertical pass with the same quality-scaled kernel. |
 | `composite` | `original, depth, buffer.ao_blur, buffer.bloom2` | `buffer.graded` (scale 1.0) | AO, optional haze (only when engine fog is off), bloom, rain desaturation, exposure, filmic shoulder, contrast, saturation, split-tone warmth, vignette and one-step dither. |
-| `cloud_layer` | `depth` | `buffer.cloud` (scale 0.5) | Raymarches one cloud slab with a 3D value-noise density field and a short sun-ward light march. Renders at half resolution and fades out at `cloud_max_distance`. |
+| `cloud_layer` | `depth` | `buffer.cloud` (scale 0.5) | Raymarches two cloud slabs: a low cumulus deck and a thin upper layer, each with a 3D value-noise density field and a slow 2D coverage mask. Renders at half resolution and fades out at `cloud_max_distance`. |
 | `cloud_blur` | `buffer.cloud` | `buffer.cloud_blur` (scale 0.5) | 3x3 blur of cloud color/alpha; removes isolated grazing-angle samples before upscaling. |
-| `cloud_composite` | `buffer.graded, buffer.cloud_blur, depth` | screen | Adds a sun disc/glow on sky pixels, then upsamples and composites the cloud layer over the graded scene. |
+| `cloud_shadow` | `depth` | `buffer.cloud_shadow` (scale 0.5) | Marches a short sun-ward ray from each terrain pixel through the lower cloud layer; stores a soft visibility factor. |
+| `cloud_composite` | `buffer.graded, buffer.cloud_blur, buffer.cloud_shadow, depth` | screen | Applies cloud shadows, adds a sun disc/glow on sky pixels, then upsamples and composites the cloud layer over the graded scene. |
 
 Parameters are grouped in the main-menu editor: `ao_strength`, `ao_radius`,
 `ao_bias`, `bloom_threshold`, `bloom_strength`, `bloom_radius`, `exposure`,
@@ -748,13 +749,15 @@ Parameters are grouped in the main-menu editor: `ao_strength`, `ao_radius`,
 `haze_density` and the cloud parameters (`cloud_altitude`, `cloud_thickness`,
 `cloud_coverage`, `cloud_density`, `cloud_extinction`, `cloud_brightness`,
 `cloud_light_absorption`, `cloud_noise_scale`, `cloud_speed`,
-`cloud_max_distance`).
+`cloud_max_distance`, `cloud_clustering`, `cloud_shadow_strength`,
+`cloud_high_altitude`, `cloud_high_thickness`, `cloud_high_coverage`,
+`cloud_high_density`, `cloud_high_noise_scale`, `cloud_high_speed`).
 
 Quality tiers:
 
-- low: 4 AO samples, one bloom ring, 8 cloud steps, 2 light steps, 2 noise octaves.
-- medium: 8 AO samples, three bloom rings, 12 cloud steps, 3 light steps, 3 octaves.
-- high: 12 AO samples, five bloom taps, 18 cloud steps, 4 light steps, 4 octaves.
+- low: 4 AO samples, one bloom ring, 8 low + 4 high cloud steps, 4 cloud shadow steps, 2 light steps, 2 noise octaves.
+- medium: 8 AO samples, three bloom rings, 12 low + 6 high cloud steps, 6 shadow steps, 3 light steps, 3 octaves.
+- high: 12 AO samples, five bloom taps, 18 low + 8 high cloud steps, 8 shadow steps, 4 light steps, 4 octaves.
 
 Limitations: the ambient occlusion is depth-only, so it is an approximation of
 the `ssao` pack: normal reconstruction rejects sky-adjacent axes, but thin
@@ -774,14 +777,16 @@ the camera ray with a slab at `cloud_altitude` + `cloud_thickness`, marches 3D
 value noise at 8/12/18 steps depending on the quality tier, and lights each
 sample with 2/3/4 steps toward the sun. The result is stored at half resolution,
 blurred once to remove grazing-angle samples, and composited by
-`cloud_composite`. The layer fades out at `cloud_max_distance` (default 800
-nodes) so the raymarch cutoff does not leave a sparkling horizon edge. This is a
-single cloud layer, not a full
-weather system: there are no cloud shadows on the terrain, no lightning, and no
-separate cirrus/altocumulus layers. The engine's `cloud_height` setting only
-affects the now-hidden box mesh; set the pack's `cloud_altitude` to match the
-altitude you want. Very low quality tiers use fewer steps and may show some
-temporal shimmer in thin cloud edges.
+`cloud_composite`. Each layer fades out at `cloud_max_distance` (default 800
+nodes) so the raymarch cutoff does not leave a sparkling horizon edge. There are
+two layers: a main cumulus deck and a thin high layer. The lower layer also
+casts a soft screen-space cloud shadow onto terrain (`cloud_shadow`). This is
+not a full weather system: the shadow is a short sun-ray approximation without a
+dedicated cloud shadow map, and there is no lightning. The engine's
+`cloud_height` setting only affects the now-hidden box mesh; set the pack's
+`cloud_altitude` and `cloud_high_altitude` to match the altitudes you want. Very
+low quality tiers use fewer steps and may show some temporal shimmer in thin
+cloud edges.
 
 #### `ssr`
 
