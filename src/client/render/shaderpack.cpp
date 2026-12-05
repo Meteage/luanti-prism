@@ -1234,6 +1234,74 @@ bool disablePreloaded(Client *client)
 	return true;
 }
 
+namespace
+{
+
+struct ProgramCategory
+{
+	const char *category;
+	const char *shader_name;
+};
+
+// Every category name accepted under `program.<category>.*`, mapped to the
+// built-in shader it controls. Several categories alias the same shader so a
+// pack can use the semantically closest name without changing behaviour.
+const ProgramCategory k_program_categories[] = {
+	{"terrain", "nodes_shader"},
+	{"water", "nodes_shader"},
+	{"nodes", "nodes_shader"},
+	{"entities", "object_shader"},
+	{"wield", "object_shader"},
+	{"objects", "object_shader"},
+	{"clouds", "cloud_shader"},
+	{"stars", "stars_shader"},
+	{"sky", "stars_shader"},
+	{"selection", "selection_shader"},
+	{"minimap", "minimap_shader"},
+	{"inventory", "inventory_shader"},
+};
+
+const char *shader_name_for_program_category(const std::string &category)
+{
+	for (const ProgramCategory &entry : k_program_categories) {
+		if (category == entry.category)
+			return entry.shader_name;
+	}
+	return nullptr;
+}
+
+struct ProgramShaderTarget
+{
+	const char *shader_name;
+	const char *hook_marker;
+};
+
+// One entry per unique built-in shader that a pack can replace or hook.
+const ProgramShaderTarget k_program_shader_targets[] = {
+	{"nodes_shader", "// SHADERPACK_NODES_HOOK"},
+	{"object_shader", "// SHADERPACK_OBJECTS_HOOK"},
+	{"cloud_shader", "// SHADERPACK_CLOUDS_HOOK"},
+	{"stars_shader", "// SHADERPACK_STARS_HOOK"},
+	{"selection_shader", "// SHADERPACK_SELECTION_HOOK"},
+	{"minimap_shader", "// SHADERPACK_MINIMAP_HOOK"},
+	{"inventory_shader", "// SHADERPACK_INVENTORY_HOOK"},
+};
+
+} // namespace
+
+ShaderPack::ShaderPack()
+{
+	for (const ProgramShaderTarget &target : k_program_shader_targets) {
+		MaterialHook hook;
+		hook.shader_name = target.shader_name;
+		hook.marker = target.hook_marker;
+		m_material_hooks.push_back(std::move(hook));
+		MaterialOverride mat_override;
+		mat_override.shader_name = target.shader_name;
+		m_material_overrides.push_back(std::move(mat_override));
+	}
+}
+
 bool ShaderPack::hasActiveMaterialEffects() const
 {
 	for (const MaterialHook &hook : m_material_hooks) {
@@ -1823,6 +1891,7 @@ bool ShaderPack::loadFromSetting(Client *client)
 				str_starts_with(key, "buffer.") ||
 				str_starts_with(key, "texture.") ||
 				str_starts_with(key, "param.") ||
+				str_starts_with(key, "program.") ||
 				str_starts_with(key, "uniform.")) {
 			has_v2_keys = true;
 			break;
@@ -1873,45 +1942,90 @@ bool ShaderPack::loadFromSetting(Client *client)
 		std::sort(pass_names.begin(), pass_names.end());
 	}
 
-	std::string nodes_hook_file;
-	const bool nodes_hook_configured =
-			conf.getNoEx("nodes.fragment_hook", nodes_hook_file);
-	if (nodes_hook_configured)
-		nodes_hook_file = trim_str(nodes_hook_file);
+	// A configured program vertex/fragment/hook file for one built-in shader.
+	// The legacy `nodes.*` / `objects.*` keys and the v2 `program.<category>.*`
+	// keys both feed this table; several categories may map to one shader.
+	struct ProgramBinding
+	{
+		std::string shader_name;
+		std::string vertex_key, fragment_key, hook_key;
+		std::string vertex_file, fragment_file, hook_file;
+	};
+	std::vector<ProgramBinding> program_bindings;
 
-	std::string objects_hook_file;
-	const bool objects_hook_configured =
-			conf.getNoEx("objects.fragment_hook", objects_hook_file);
-	if (objects_hook_configured)
-		objects_hook_file = trim_str(objects_hook_file);
+	auto program_binding = [&](const std::string &shader_name) -> ProgramBinding & {
+		for (ProgramBinding &binding : program_bindings) {
+			if (binding.shader_name == shader_name)
+				return binding;
+		}
+		program_bindings.push_back({});
+		program_bindings.back().shader_name = shader_name;
+		return program_bindings.back();
+	};
 
-	std::string nodes_vertex_file;
-	const bool nodes_vertex_configured =
-			conf.getNoEx("nodes.vertex", nodes_vertex_file);
-	if (nodes_vertex_configured)
-		nodes_vertex_file = trim_str(nodes_vertex_file);
+	auto configure_program = [&](const std::string &category,
+			const std::string &field, const std::string &value,
+			const std::string &key) {
+		const char *shader_name = shader_name_for_program_category(category);
+		if (!shader_name) {
+			addError("unknown program category \"" + category + "\" in \"" +
+					key + "\"");
+			return;
+		}
+		ProgramBinding &binding = program_binding(shader_name);
+		std::string *key_slot = nullptr;
+		std::string *file_slot = nullptr;
+		if (field == "vertex") {
+			key_slot = &binding.vertex_key;
+			file_slot = &binding.vertex_file;
+		} else if (field == "fragment") {
+			key_slot = &binding.fragment_key;
+			file_slot = &binding.fragment_file;
+		} else if (field == "hook") {
+			key_slot = &binding.hook_key;
+			file_slot = &binding.hook_file;
+		} else {
+			addError("unknown program setting \"" + key + "\" (expected "
+					"vertex, fragment or hook)");
+			return;
+		}
+		if (!key_slot->empty()) {
+			addWarning("\"" + key + "\" ignored: \"" + *key_slot +
+					"\" already configures the " + shader_name + " shader");
+			return;
+		}
+		*key_slot = key;
+		*file_slot = trim_str(value);
+	};
 
-	std::string nodes_fragment_file;
-	const bool nodes_fragment_configured =
-			conf.getNoEx("nodes.fragment", nodes_fragment_file);
-	if (nodes_fragment_configured)
-		nodes_fragment_file = trim_str(nodes_fragment_file);
+	auto configure_legacy_program = [&](const std::string &category,
+			const std::string &field, const std::string &suffix) {
+		std::string value;
+		const std::string key = category + "." + suffix;
+		if (conf.getNoEx(key, value))
+			configure_program(category, field, value, key);
+	};
+	configure_legacy_program("nodes", "hook", "fragment_hook");
+	configure_legacy_program("nodes", "vertex", "vertex");
+	configure_legacy_program("nodes", "fragment", "fragment");
+	configure_legacy_program("objects", "hook", "fragment_hook");
+	configure_legacy_program("objects", "vertex", "vertex");
+	configure_legacy_program("objects", "fragment", "fragment");
 
-	std::string objects_vertex_file;
-	const bool objects_vertex_configured =
-			conf.getNoEx("objects.vertex", objects_vertex_file);
-	if (objects_vertex_configured)
-		objects_vertex_file = trim_str(objects_vertex_file);
-
-	std::string objects_fragment_file;
-	const bool objects_fragment_configured =
-			conf.getNoEx("objects.fragment", objects_fragment_file);
-	if (objects_fragment_configured)
-		objects_fragment_file = trim_str(objects_fragment_file);
-
-	const bool has_material_overrides_configured =
-			nodes_vertex_configured || nodes_fragment_configured ||
-			objects_vertex_configured || objects_fragment_configured;
+	for (const std::string &key : conf.getNames()) {
+		if (!str_starts_with(key, "program."))
+			continue;
+		const size_t dot = key.find('.', 8);
+		if (dot == std::string::npos || dot == 8 || dot + 1 >= key.size()) {
+			addError("invalid program key \"" + key + "\"");
+			continue;
+		}
+		const std::string category = key.substr(8, dot - 8);
+		const std::string field = key.substr(dot + 1);
+		std::string value;
+		conf.getNoEx(key, value);
+		configure_program(category, field, value, key);
+	}
 
 	std::vector<ShaderPackUniform> nodes_uniforms;
 	std::vector<ShaderPackUniform> objects_uniforms;
@@ -1972,10 +2086,9 @@ bool ShaderPack::loadFromSetting(Client *client)
 	const bool has_material_uniforms = !nodes_uniforms.empty() ||
 			!objects_uniforms.empty();
 
-	if (pass_names.empty() && !nodes_hook_configured &&
-			!objects_hook_configured && !has_material_overrides_configured &&
+	if (pass_names.empty() && program_bindings.empty() &&
 			!has_material_uniforms) {
-		addError("needs \"passes\", a material hook, a full material "
+		addError("needs \"passes\", a program/material hook, a full material "
 				"override or material uniforms");
 		return false;
 	}
@@ -1993,79 +2106,95 @@ bool ShaderPack::loadFromSetting(Client *client)
 	DeclaredUniformTypes objects_declared_uniforms;
 	DeclaredUniformTypes pass_declared_uniforms;
 
-	// Apply and validate full material replacements before the hooks. A
+	auto find_override = [&](const std::string &shader_name) -> MaterialOverride * {
+		for (MaterialOverride &mat_override : m_material_overrides) {
+			if (mat_override.shader_name == shader_name)
+				return &mat_override;
+		}
+		return nullptr;
+	};
+	auto find_hook = [&](const std::string &shader_name) -> MaterialHook * {
+		for (MaterialHook &hook : m_material_hooks) {
+			if (hook.shader_name == shader_name)
+				return &hook;
+		}
+		return nullptr;
+	};
+	// Only the node and object shaders expose `u_*` material uniforms.
+	auto merge_declared_uniforms = [&](const std::string &shader_name,
+			const DeclaredUniformTypes &declared) {
+		DeclaredUniformTypes *target = nullptr;
+		if (shader_name == "nodes_shader")
+			target = &nodes_declared_uniforms;
+		else if (shader_name == "object_shader")
+			target = &objects_declared_uniforms;
+		if (!target)
+			return;
+		for (const auto &entry : declared)
+			(*target)[entry.first] = entry.second;
+	};
+
+	// Apply and validate full program replacements before the hooks. A
 	// configured override that cannot be read or compiled is rolled back and
 	// only disables itself; other material effects can still work.
-	auto load_override = [&](bool has_vertex, const std::string &vertex_file,
-			const char *vertex_key, bool has_fragment,
-			const std::string &fragment_file, const char *fragment_key,
-			MaterialOverride &mat_override,
-			DeclaredUniformTypes &declared_uniforms) {
-		if (has_vertex && !is_safe_filename(vertex_file)) {
-			addWarning("invalid \"" + std::string(vertex_key) +
-					"\" file name \"" + vertex_file +
-					"\"; full material override disabled");
-			return;
+	for (const ProgramBinding &binding : program_bindings) {
+		if (binding.vertex_key.empty() && binding.fragment_key.empty())
+			continue;
+		const bool has_vertex = !binding.vertex_key.empty();
+		const bool has_fragment = !binding.fragment_key.empty();
+		if (has_vertex && !is_safe_filename(binding.vertex_file)) {
+			addWarning("invalid \"" + binding.vertex_key + "\" file name \"" +
+					binding.vertex_file + "\"; full program override disabled");
+			continue;
 		}
-		if (has_fragment && !is_safe_filename(fragment_file)) {
-			addWarning("invalid \"" + std::string(fragment_key) +
-					"\" file name \"" + fragment_file +
-					"\"; full material override disabled");
-			return;
+		if (has_fragment && !is_safe_filename(binding.fragment_file)) {
+			addWarning("invalid \"" + binding.fragment_key + "\" file name \"" +
+					binding.fragment_file + "\"; full program override disabled");
+			continue;
 		}
-		if (!has_vertex && !has_fragment)
-			return;
-		if (!loadMaterialOverride(client, pack_dir, has_vertex, vertex_file,
-				has_fragment, fragment_file, mat_override,
-				declared_uniforms)) {
-			// loadMaterialOverride() already logged the reason.
+		MaterialOverride *mat_override = find_override(binding.shader_name);
+		if (!mat_override) {
+			addError("no override slot for program shader \"" +
+					binding.shader_name + "\"");
+			continue;
 		}
-	};
-	if (nodes_vertex_configured || nodes_fragment_configured)
-		load_override(nodes_vertex_configured, nodes_vertex_file,
-				"nodes.vertex", nodes_fragment_configured,
-				nodes_fragment_file, "nodes.fragment", m_material_overrides[0],
-				nodes_declared_uniforms);
-	if (objects_vertex_configured || objects_fragment_configured)
-		load_override(objects_vertex_configured, objects_vertex_file,
-				"objects.vertex", objects_fragment_configured,
-				objects_fragment_file, "objects.fragment",
-				m_material_overrides[1], objects_declared_uniforms);
-
-	// Apply and validate the material hooks before compiling the pack passes.
-	// A failed hook is rolled back and only disables that hook; existing or
-	// later post-processing passes still work.
-	auto load_hook = [&](const char *key, const std::string &filename,
-			MaterialHook &hook, DeclaredUniformTypes &declared_uniforms) {
-		if (!is_safe_filename(filename)) {
-			addWarning("invalid \"" + std::string(key) + "\" file name \"" +
-					filename + "\"");
-			return;
-		}
-		if (!loadMaterialHook(client, pack_dir, filename, hook,
-				declared_uniforms)) {
-			// loadMaterialHook() already logged the reason.
-		}
-	};
-	// A full replacement always wins over a fragment hook for the same
-	// shader. Applying both would inject the hook on top of a foreign shader.
-	if (nodes_hook_configured) {
-		if (m_material_overrides[0].active) {
-			addWarning("\"nodes.fragment_hook\" ignored because a full nodes "
-					"shader override is active");
-		} else {
-			load_hook("nodes.fragment_hook", nodes_hook_file,
-					m_material_hooks[0], nodes_declared_uniforms);
-		}
+		DeclaredUniformTypes declared;
+		if (loadMaterialOverride(client, pack_dir, has_vertex,
+				binding.vertex_file, has_fragment, binding.fragment_file,
+				*mat_override, declared))
+			merge_declared_uniforms(binding.shader_name, declared);
 	}
-	if (objects_hook_configured) {
-		if (m_material_overrides[1].active) {
-			addWarning("\"objects.fragment_hook\" ignored because a full "
-					"object shader override is active");
-		} else {
-			load_hook("objects.fragment_hook", objects_hook_file,
-					m_material_hooks[1], objects_declared_uniforms);
+
+	// Apply and validate program hooks before compiling the pack passes. A
+	// failed hook is rolled back and only disables that hook; existing or later
+	// post-processing passes still work.
+	for (const ProgramBinding &binding : program_bindings) {
+		if (binding.hook_key.empty())
+			continue;
+		// A full replacement always wins over a fragment hook for the same
+		// shader. Applying both would inject the hook on top of a foreign
+		// shader.
+		MaterialOverride *mat_override = find_override(binding.shader_name);
+		if (mat_override && mat_override->active) {
+			addWarning("\"" + binding.hook_key + "\" ignored because a full " +
+					binding.shader_name + " override is active");
+			continue;
 		}
+		if (!is_safe_filename(binding.hook_file)) {
+			addWarning("invalid \"" + binding.hook_key + "\" file name \"" +
+					binding.hook_file + "\"");
+			continue;
+		}
+		MaterialHook *hook = find_hook(binding.shader_name);
+		if (!hook) {
+			addError("no hook slot for program shader \"" +
+					binding.shader_name + "\"");
+			continue;
+		}
+		DeclaredUniformTypes declared;
+		if (loadMaterialHook(client, pack_dir, binding.hook_file, *hook,
+				declared))
+			merge_declared_uniforms(binding.shader_name, declared);
 	}
 
 	// Coerce the configured values to the types configured by `param.*` or
@@ -2389,7 +2518,9 @@ bool ShaderPack::loadMaterialHook(Client *client, const std::string &pack_dir,
 
 	std::string modified = original;
 	if (!global_uniforms.empty()) {
-		const size_t main_pos = modified.find("void main(void)");
+		// Built-in shaders spell the entry point as `void main(void)` or
+		// `void main (void)`, so match the prefix rather than one exact form.
+		const size_t main_pos = modified.find("void main");
 		if (main_pos == std::string::npos) {
 			addWarning("cannot place material uniforms in \"" +
 					hook.shader_name + "\"; material hook disabled");
@@ -2419,11 +2550,7 @@ bool ShaderPack::loadMaterialHook(Client *client, const std::string &pack_dir,
 			(void)source->getShader("object_shader", TILE_MATERIAL_BASIC,
 					NDT_NORMAL);
 		} else {
-			source->insertSourceShader(hook.shader_name,
-					"opengl_fragment.glsl", original);
-			addWarning("unsupported material hook shader \"" +
-					hook.shader_name + "\"");
-			return false;
+			(void)source->getShaderRaw(hook.shader_name, true);
 		}
 	} catch (const std::exception &e) {
 		source->insertSourceShader(hook.shader_name, "opengl_fragment.glsl",
@@ -2536,10 +2663,7 @@ bool ShaderPack::loadMaterialOverride(Client *client,
 			(void)source->getShader("object_shader", TILE_MATERIAL_BASIC,
 					NDT_NORMAL);
 		} else {
-			restore_original();
-			addWarning("unsupported full material override shader \"" +
-					mat_override.shader_name + "\"");
-			return false;
+			(void)source->getShaderRaw(mat_override.shader_name, true);
 		}
 	} catch (const std::exception &e) {
 		restore_original();
@@ -3082,20 +3206,7 @@ bool ShaderPack::validateMaterialVariants(IWritableShaderSource *source)
 		{TILE_MATERIAL_PLAIN_ALPHA, NDT_NORMAL},
 	};
 
-	auto shader_has_effects = [&](const char *shader_name) {
-		for (const MaterialHook &hook : m_material_hooks) {
-			if (hook.active && hook.shader_name == shader_name)
-				return true;
-		}
-		for (const MaterialOverride &mat_override : m_material_overrides) {
-			if (mat_override.active &&
-					mat_override.shader_name == shader_name)
-				return true;
-		}
-		return false;
-	};
-
-	auto disable_shader_effects = [&](const char *shader_name) {
+	auto disable_shader_effects = [&](const std::string &shader_name) {
 		for (MaterialHook &hook : m_material_hooks) {
 			if (!hook.active || hook.shader_name != shader_name)
 				continue;
@@ -3119,27 +3230,25 @@ bool ShaderPack::validateMaterialVariants(IWritableShaderSource *source)
 			mat_override.active = false;
 		}
 		MaterialUniformStore &store = materialUniformStore();
-		if (strcmp(shader_name, "nodes_shader") == 0)
+		if (shader_name == "nodes_shader")
 			store.nodes.clear();
-		else if (strcmp(shader_name, "object_shader") == 0)
+		else if (shader_name == "object_shader")
 			store.objects.clear();
 	};
 
-	auto validate_matrix = [&](const char *shader_name,
+	auto validate_matrix = [&](const std::string &shader_name,
 			const std::pair<MaterialType, NodeDrawType> *variants,
 			size_t count) {
-		if (!shader_has_effects(shader_name))
-			return true;
 		for (size_t i = 0; i < count; ++i) {
 			try {
 				(void)source->getShader(shader_name, variants[i].first,
 						variants[i].second);
-				m_report.compiled_variants.push_back(std::string(shader_name) +
+				m_report.compiled_variants.push_back(shader_name +
 						" MATERIAL_TYPE=" +
 						std::to_string((int)variants[i].first) + " NDT=" +
 						std::to_string((int)variants[i].second));
 			} catch (const std::exception &e) {
-				addWarning("material shader \"" + std::string(shader_name) +
+				addWarning("material shader \"" + shader_name +
 						"\" failed to compile for MATERIAL_TYPE=" +
 						std::to_string((int)variants[i].first) + ", NDT=" +
 						std::to_string((int)variants[i].second) + ": " +
@@ -3151,16 +3260,49 @@ bool ShaderPack::validateMaterialVariants(IWritableShaderSource *source)
 		return true;
 	};
 
-	bool disabled_effects = false;
-	if (!validate_matrix("nodes_shader", nodes_variants,
-			sizeof(nodes_variants) / sizeof(nodes_variants[0]))) {
-		disable_shader_effects("nodes_shader");
-		disabled_effects = true;
+	// Collect the shaders that actually have an active hook or replacement.
+	std::vector<std::string> affected_shaders;
+	auto note_shader = [&](const std::string &shader_name) {
+		if (std::find(affected_shaders.begin(), affected_shaders.end(),
+				shader_name) == affected_shaders.end())
+			affected_shaders.push_back(shader_name);
+	};
+	for (const MaterialHook &hook : m_material_hooks) {
+		if (hook.active)
+			note_shader(hook.shader_name);
 	}
-	if (!validate_matrix("object_shader", objects_variants,
-			sizeof(objects_variants) / sizeof(objects_variants[0]))) {
-		disable_shader_effects("object_shader");
-		disabled_effects = true;
+	for (const MaterialOverride &mat_override : m_material_overrides) {
+		if (mat_override.active)
+			note_shader(mat_override.shader_name);
+	}
+
+	bool disabled_effects = false;
+	for (const std::string &shader_name : affected_shaders) {
+		if (shader_name == "nodes_shader") {
+			if (!validate_matrix(shader_name, nodes_variants,
+					sizeof(nodes_variants) / sizeof(nodes_variants[0]))) {
+				disable_shader_effects(shader_name);
+				disabled_effects = true;
+			}
+		} else if (shader_name == "object_shader") {
+			if (!validate_matrix(shader_name, objects_variants,
+					sizeof(objects_variants) / sizeof(objects_variants[0]))) {
+				disable_shader_effects(shader_name);
+				disabled_effects = true;
+			}
+		} else {
+			// Per-category shaders have a single representative variant.
+			try {
+				(void)source->getShaderRaw(shader_name, true);
+				m_report.compiled_variants.push_back(shader_name);
+			} catch (const std::exception &e) {
+				addWarning("program shader \"" + shader_name +
+						"\" failed to compile: " + std::string(e.what()) +
+						"; disabling its program effects");
+				disable_shader_effects(shader_name);
+				disabled_effects = true;
+			}
+		}
 	}
 	return disabled_effects;
 }

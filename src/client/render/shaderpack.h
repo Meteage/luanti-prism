@@ -6,7 +6,6 @@
 #include "pipeline.h"
 #include "client/shader.h"
 
-#include <array>
 #include <map>
 #include <memory>
 #include <string>
@@ -440,7 +439,7 @@ private:
 		bool active = false;
 	};
 
-	// A full replacement of one of the built-in material shaders.
+	// A full replacement of one of the built-in program shaders.
 	struct MaterialOverride
 	{
 		std::string shader_name;
@@ -453,7 +452,7 @@ private:
 		bool active = false;
 	};
 
-	ShaderPack() = default;
+	ShaderPack();
 
 	// Report/logging helpers. All warnings and errors of a load attempt end up
 	// in m_report; errors additionally make the pack invalid.
@@ -530,16 +529,11 @@ private:
 	std::vector<std::string> m_pack_uniform_values;
 	ShaderPackParamMetadataMap m_param_metadata;
 	ShaderPackReport m_report;
-	// Supported material hooks. Both snippets share a single shader rebuild.
-	std::array<MaterialHook, 2> m_material_hooks = {{
-		{"nodes_shader", "// SHADERPACK_NODES_HOOK"},
-		{"object_shader", "// SHADERPACK_OBJECTS_HOOK"},
-	}};
-	// Supported full material replacements. They share the same rebuild.
-	std::array<MaterialOverride, 2> m_material_overrides = {{
-		{"nodes_shader"},
-		{"object_shader"},
-	}};
+	// Supported per-category hook targets. One entry per built-in shader.
+	// Hooks and overrides share a single shader rebuild.
+	std::vector<MaterialHook> m_material_hooks;
+	// Supported full program replacements, aligned with m_material_hooks.
+	std::vector<MaterialOverride> m_material_overrides;
 };
 
 /**

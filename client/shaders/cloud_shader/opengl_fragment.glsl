@@ -13,5 +13,6 @@ void main(void)
 		- fogShadingParameter * length(eyeVec) / fogDistance, 0.0, 1.0);
 	col.rgb = mix(fogColor.rgb, col.rgb, clarity);
 
+	// SHADERPACK_CLOUDS_HOOK
 	gl_FragColor = col;
 }

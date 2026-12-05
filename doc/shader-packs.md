@@ -59,7 +59,7 @@ format only; Iris/OptiFine files are never loaded or emulated.
 | Parameters and metadata | Implemented | `uniform.*`, `pass.<name>.uniform.*`, material uniforms and `param.*` metadata for sliders, checkboxes, dropdowns and vector fields, with validation before Apply. See `typed-params`. |
 | History and temporal data | Implemented | `buffer.<name>.history = true` allocates a previous-frame slot that is swapped at the end of the frame. `previousViewMatrix`, `previousProjectionMatrix`, `previousViewProjection` and `previousCameraPosition` provide reprojection state. See `taa` and `motion-blur`. |
 | Pack-pass MRT outputs | Implemented | `pass.<name>.output` accepts up to four declared `buffer.<name>` targets with the same `scale`. The pass shader writes them with the `SHADERPACK_OUT0..3` macros; `scene` reads the first target. See [Pack-pass MRT outputs](#pack-pass-mrt-outputs). |
-| Per-category programs | Not implemented | `program.<category>.*` is reserved but not parsed yet; use `nodes.*` / `objects.*` for material effects. |
+| Per-category programs | Implemented | `program.<category>.vertex`, `.fragment` and `.hook` replace or extend the built-in terrain, water, entity, wield, cloud, star/sky, selection, minimap and inventory shaders. `program.terrain`/`water` alias `nodes_shader`; `program.entities`/`wield` alias `object_shader`. See [Per-category programs](#per-category-programs). |
 | Pre-3D `prepare` / `begin` stages | Not implemented | `pass.<name>.stage` orders passes inside the pack chain only; every pack pass still runs after the built-in post-processing chain (`second_stage`). |
 | Custom shadow programs | Not implemented | A pack can sample the engine shadow map but cannot replace the shadow rendering programs. |
 | Iris/OptiFine format | Not supported | No `shaders.properties`, zip loading, Minecraft block/entity IDs, biomes or dimensions. |
@@ -361,9 +361,9 @@ vignette.uniform.strength = 0.7
 
 - `passes`: optional comma-separated list of pass names, executed in order.
   A pack must have passes, a full material replacement
-  (`nodes.vertex`/`nodes.fragment` and/or
-  `objects.vertex`/`objects.fragment`), a material hook
-  (`nodes.fragment_hook` and/or `objects.fragment_hook`), or a material
+  (`nodes.vertex`/`nodes.fragment`, `objects.vertex`/`objects.fragment` or
+  `program.<category>.*`), a material hook (`nodes.fragment_hook`,
+  `objects.fragment_hook` or `program.<category>.hook`), or a material
   uniform (`nodes.uniform.*` and/or `objects.uniform.*`).
 - `nodes.vertex`, `nodes.fragment`: optional GLSL file names inside the pack
   directory that replace the built-in nodes shader. See
@@ -377,6 +377,11 @@ vignette.uniform.strength = 0.7
 - `objects.fragment_hook`: optional GLSL file name inside the pack directory
   for the object shader. Ignored with a warning when a full object replacement
   is active. See [Material hooks](#material-hooks) below.
+- `program.<category>.vertex`, `.fragment`, `.hook`: optional GLSL file names
+  that replace or extend a built-in shader by category. The legacy
+  `nodes.*` / `objects.*` keys are aliases for `program.terrain` (or
+  `program.nodes`) and `program.entities` (or `program.objects`). See
+  [Per-category programs](#per-category-programs) below.
 - `nodes.uniform.<name>`, `objects.uniform.<name>`: optional material
   constants. The value is exposed to the nodes or object shader as
   `u_<name>`. Supported types are float (`0.7`), int (`4`), bool (`true`),
@@ -948,9 +953,9 @@ is preferred for new packs; it cannot be mistaken for a uniform value.
 ### Reserved pass names
 
 `nodes`, `objects`, `passes`, `buffer`, `texture`, `uniform` and `program` are
-reserved and cannot be used as pass names. `program.<category>.*` (for example
-`program.terrain.*`) is planned for later phases and is not parsed or usable
-yet; use `nodes.*` / `objects.*` for material effects in this phase.
+reserved and cannot be used as pass names. `program.<category>.*` is the
+general per-category program syntax; see
+[Per-category programs](#per-category-programs).
 
 ### #include
 
@@ -1121,6 +1126,81 @@ based on the view angle, and their strength is controlled from `pack.conf`
 without editing GLSL. It works with `enable_post_processing` both on and off;
 the screenshot comparison is `ui/goldenhour-showcase.png`.
 
+## Per-category programs
+
+`program.<category>.vertex`, `program.<category>.fragment` and
+`program.<category>.hook` replace or extend one of the built-in shaders. This
+is the general form of the `nodes.*` / `objects.*` keys, which remain supported
+and are aliases for the same targets.
+
+| Category | Built-in shader | Hook | Typical use |
+|---|---|---|---|
+| `terrain`, `water`, `nodes` | `nodes_shader` | Yes | Blocks, plants, leaves and water. |
+| `entities`, `wield`, `objects` | `object_shader` | Yes | Entities, players and wielded items. |
+| `clouds` | `cloud_shader` | Yes | Cloud color and transparency. |
+| `stars`, `sky` | `stars_shader` | Yes | Stars and the star/sky background. |
+| `selection` | `selection_shader` | Yes | Block selection box. |
+| `minimap` | `minimap_shader` | Yes | Minimap terrain shading. |
+| `inventory` | `inventory_shader` | Yes | Inventory and item preview rendering. |
+
+Keys:
+
+- `program.<category>.fragment`: file name inside the pack directory. Replaces
+  the built-in fragment shader for that category.
+- `program.<category>.vertex`: optional replacement vertex shader. It may be
+  used alone or together with `.fragment`.
+- `program.<category>.hook`: fragment snippet inserted at the category's
+  `// SHADERPACK_<CATEGORY>_HOOK` marker. A full replacement for the same
+  shader wins; the hook is then ignored with a warning.
+- A full replacement and a hook for the same built-in shader may not be
+  combined. Categories that alias the same shader (for example
+  `program.terrain` and `program.water`) also share one target; configuring
+  the same field twice is rejected with a warning and the first key wins.
+- An unknown category or field is an error and rejects the pack.
+- `program.terrain` and `program.entities` share `nodes.uniform.*` and
+  `objects.uniform.*` respectively. The other categories do not have a uniform
+  setter yet: their shaders can use engine-provided uniforms and literals, but
+  `uniform.*`, `nodes.uniform.*` and `objects.uniform.*` are not bound to them.
+- Particles are not exposed as a program category yet: their materials do not
+  go through a replaceable shader source.
+
+Hook snippets run inside `main()`, so they may write `gl_FragColor` directly or
+modify the category's local variables:
+
+- `clouds`: `col` (`vec4`), `varColor`, `eyeVec`, `fogColor`, `fogDistance`,
+  `fogShadingParameter`.
+- `stars`: `materialColor` (`vec4`).
+- `selection`: `color` (`vec4`), `baseTexture`, `varColor`, `varTexCoord`.
+- `minimap`: `col` (`vec4`), `base` (`vec4`), `baseTexture`,
+  `normalTexture`, `yawVec`, `varColor`, `varTexCoord`.
+- `inventory`: `col` (`vec4`), `base` (`vec4`), `baseTexture`, `varColor`,
+  `varTexCoord`, plus the `USE_ARRAY_TEXTURE`, `USE_DISCARD` and
+  `USE_DISCARD_REF` macros when active.
+- `terrain`/`entities`: see [Material hooks](#material-hooks).
+
+Example — tint clouds without replacing the whole cloud shader:
+
+```ini
+format_version = 2
+program.clouds.hook = clouds.frag
+```
+
+```glsl
+// clouds.frag, inserted before gl_FragColor = col;
+col.rgb = mix(col.rgb, vec3(1.0, 0.65, 0.45), 0.35);
+```
+
+Example — replace only the minimap fragment shader:
+
+```ini
+format_version = 2
+program.minimap.fragment = minimap.frag
+```
+
+The replacement is a complete fragment shader, not a snippet. It must declare
+the varyings and uniforms it uses and write `gl_FragColor`. Missing engine
+uniforms simply read as zero, so keep the built-in declarations you rely on.
+
 ## Material hooks
 
 A pack can inject a small GLSL snippet into the built-in nodes fragment
@@ -1133,6 +1213,11 @@ and off.
 nodes.fragment_hook = water.frag
 objects.fragment_hook = entity.frag
 ```
+
+These are equivalent to `program.terrain.hook = water.frag` and
+`program.entities.hook = entity.frag`. The [Per-category programs](#per-category-programs)
+section lists the additional cloud, star, selection, minimap and inventory
+hooks.
 
 - Each value is a plain file name inside the pack directory. Path separators
   and absolute paths are rejected.
@@ -1212,8 +1297,9 @@ global scope immediately before `main()`. Place them outside preprocessor
 conditionals.
 
 Each hook is validated at pack load by compiling a representative variant: a
-water node variant for the nodes hook and a basic object variant for the
-object hook. The cached shader variants are then rebuilt once for all full
+water node variant for the nodes hook, a basic object variant for the object
+hook, and a raw representative compile for cloud, star, selection, minimap and
+inventory hooks. The cached shader variants are then rebuilt once for all full
 replacements, hooks and material uniforms, even when several are configured.
 If a snippet is missing, its marker cannot be found, or compilation fails, that
 hook logs a warning and its built-in shader is restored. If the combined
@@ -1383,10 +1469,10 @@ void main(void)
 ## Performance
 
 Packs are parsed and compiled once when the render pipeline is created. Full
-material replacements, material hooks and material uniforms regenerate the
-cached shader variants once at that point (a single rebuild even when several
-material effects are configured), so they can add a short delay when entering a
-world.
+material replacements, material hooks, per-category program effects and
+material uniforms regenerate the cached shader variants once at that point (a
+single rebuild even when several effects are configured), so they can add a
+short delay when entering a world.
 
 Each pass is a single full-screen draw. Material uniforms only cache uniform
 locations and issue uniform calls. There is no per-frame allocation and no Lua
@@ -1489,8 +1575,8 @@ force a G-buffer onto packs that only use `scene` and `depth`.
 - Every pass needs `.vertex` and `.fragment` entries pointing at files that
   exist in the pack directory. Version 2 uses `pass.<name>.vertex` /
   `pass.<name>.fragment`; version 1 uses `<pass>.vertex` / `<pass>.fragment`.
-  Full replacements use `nodes.vertex` / `nodes.fragment` and `objects.vertex`
-  / `objects.fragment` instead.
+  Full replacements use `nodes.vertex` / `nodes.fragment`, `objects.vertex` /
+  `objects.fragment` or `program.<category>.vertex` / `.fragment` instead.
 - A pack without `passes` needs a working full material replacement, a
   material hook, or at least one material uniform; otherwise it is rejected.
 - If a full material replacement or material hook fails at load time or during
@@ -1506,7 +1592,11 @@ force a G-buffer onto packs that only use `scene` and `depth`.
 - `nodes.vertex`, `nodes.fragment`, `nodes.fragment_hook` and
   `nodes.uniform.*` affect blocks, plants, leaves and water; `objects.vertex`,
   `objects.fragment`, `objects.fragment_hook` and `objects.uniform.*` affect
-  entities, players and wielded items.
+  entities, players and wielded items. The `program.<category>.*` keys target
+  the same two shaders through the `terrain`/`water` and `entities`/`wield`
+  aliases, plus clouds, stars/sky, selection, minimap and inventory.
+- A failing program replacement or hook disables only that category's effects
+  and keeps the other categories and the pack passes working.
 - A material uniform that does not change anything is usually not declared in
   the shader (or is optimized out). Check the `u_<name>` spelling and that the
   value changed before the last world entry. Invalid or empty material uniform

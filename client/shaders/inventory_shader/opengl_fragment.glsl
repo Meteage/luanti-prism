@@ -33,5 +33,6 @@ void main(void)
 
 	vec4 col = vec4(base.rgb * varColor.rgb, base.a);
 
+	// SHADERPACK_INVENTORY_HOOK
 	gl_FragColor = col;
 }
