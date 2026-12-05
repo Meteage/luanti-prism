@@ -1166,3 +1166,22 @@ elseif (USE_GETTEXT)
 
 	add_custom_target(translations ALL COMMENT "mo-update" DEPENDS ${MO_FILES})
 endif()
+
+# Optional local code signing for Windows development builds. The script is
+# provided outside the source tree so upstream builds are unaffected; pass
+# -DLUANTI_SIGN_SCRIPT=D:/path/to/sign-luanti.ps1 to enable it.
+set(LUANTI_SIGN_SCRIPT "" CACHE FILEPATH
+	"Optional PowerShell script run after linking Windows executables")
+if(WIN32 AND LUANTI_SIGN_SCRIPT)
+	foreach(target ${PROJECT_NAME} ${PROJECT_NAME}server)
+		if(TARGET ${target})
+			add_custom_command(TARGET ${target} POST_BUILD
+				COMMAND powershell.exe -NoProfile -ExecutionPolicy Bypass
+					-File "${LUANTI_SIGN_SCRIPT}"
+					-BinDir "$<TARGET_FILE_DIR:${target}>"
+					-BestEffort
+				COMMENT "Signing ${target} with the local development certificate"
+				VERBATIM)
+		endif()
+	endforeach()
+endif()
