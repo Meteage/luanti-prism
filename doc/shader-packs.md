@@ -154,7 +154,7 @@ hardware:
 
 `ssao` and `vista` have no AO sample-count parameter; their counts are selected
 only by the tier. `vista` runs its AO and clouds at half resolution and bloom
-at quarter resolution, so even the high tier stays a ten-pass chain rather
+at quarter resolution, so even the high tier stays an eleven-pass chain rather
 than a full-resolution multi-effect stack.
 For `ssr` and `motion-blur`, `steps` / `samples` remain lower user-selected
 maxima, so a pack override such as
@@ -245,7 +245,7 @@ The advanced examples, their cost and limitations at a glance:
 | `taa` | none | 2 full-res passes, full-res history | 3x3/3x3/5x5 clamp and blend scaling | Temporal smoothing, not jittered TAA antialiasing; can ghost |
 | `bloom` | none | 4 passes, 1/2 and 1/4-res buffers | fixed pass count | LDR threshold/blur, not physical glare |
 | `dof` | none | 2 passes, 1/2-res blur | fixed tap count | Single focus distance, no autofocus or true bokeh |
-| `vista` | none | 10 passes, 1/2-res AO/clouds/shadows, 1/4-res bloom | 4/8/12 AO samples, 1/3/5 bloom rings, 8/12/18 low + 4/6/8 high cloud steps | Depth-only AO and two volumetric cloud layers with soft screen-space cloud shadows |
+| `vista` | none | 11 passes, 1/2-res AO/clouds/shadows, 1/4-res bloom | 4/8/12 AO samples, 1/3/5 bloom rings, 8/12/18 low + 4/6/8 high cloud steps | Depth-only AO and two volumetric cloud layers with soft screen-space cloud shadows |
 
 Copy one to `<user>/shaderpacks/` to modify it.
 
@@ -741,7 +741,8 @@ keeps MSAA/SSAA enabled and does not request the scene G-buffer.
 | `cloud_layer` | `depth` | `buffer.cloud` (scale 0.5) | Raymarches two cloud slabs: a low cumulus deck and a thin upper layer, each with a 3D value-noise density field and a slow 2D coverage mask. Renders at half resolution and fades out at `cloud_max_distance`. |
 | `cloud_blur` | `buffer.cloud` | `buffer.cloud_blur` (scale 0.5) | 3x3 blur of cloud color/alpha; removes isolated grazing-angle samples before upscaling. |
 | `cloud_shadow` | `depth` | `buffer.cloud_shadow` (scale 0.5) | Marches a short sun-ward ray from each terrain pixel through the lower cloud layer; stores a soft visibility factor. |
-| `cloud_composite` | `buffer.graded, buffer.cloud_blur, buffer.cloud_shadow, depth` | screen | Applies cloud shadows, adds a sun disc/glow on sky pixels, then upsamples and composites the cloud layer over the graded scene. |
+| `cloud_shadow_blur` | `buffer.cloud_shadow` | `buffer.cloud_shadow_blur` (scale 0.5) | 5x5 box blur that removes the residual march/dither pattern from the half-resolution shadow buffer. |
+| `cloud_composite` | `buffer.graded, buffer.cloud_blur, buffer.cloud_shadow_blur, depth` | screen | Applies cloud shadows, adds a sun disc/glow on sky pixels, then upsamples and composites the cloud layer over the graded scene. |
 
 Parameters are grouped in the main-menu editor: `ao_strength`, `ao_radius`,
 `ao_bias`, `bloom_threshold`, `bloom_strength`, `bloom_radius`, `exposure`,

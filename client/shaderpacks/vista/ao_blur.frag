@@ -31,15 +31,22 @@ void main(void)
 	float sum = 0.0;
 	float weight_sum = 0.0;
 
-	for (int y = -1; y <= 1; y++) {
-		for (int x = -1; x <= 1; x++) {
+	// 5x5 depth-aware blur. The AO pass uses a random per-pixel sample
+	// rotation, so a 3x3 kernel can leave salt-and-pepper dots around thin
+	// geometry. 5x5 removes them while still rejecting depth edges.
+	for (int y = -2; y <= 2; y++) {
+		for (int x = -2; x <= 2; x++) {
 			vec2 tap = uv + vec2(float(x), float(y)) * texelSize0;
 			float tap_depth = linearDepth(texture2D(texture1, tap).r);
 			float weight = 1.0 - smoothstep(0.4, 5.0,
 					abs(tap_depth - center));
-			// The center tap gets extra weight to keep contact detail.
-			if (x == 0 && y == 0)
-				weight *= 2.0;
+			// Give the center and the near ring more weight so contact
+			// shadows do not become a uniform grey smear.
+			float radius = abs(float(x)) + abs(float(y));
+			if (radius == 0.0)
+				weight *= 3.0;
+			else if (radius == 1.0)
+				weight *= 1.5;
 			sum += texture2D(texture0, tap).r * weight;
 			weight_sum += weight;
 		}
