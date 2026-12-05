@@ -68,7 +68,9 @@ void main(void)
 	int steps = shaderPackQuality == 2 ? 8 :
 			(shaderPackQuality == 1 ? 6 : 4);
 	float stepLen = (t1 - t0) / float(steps);
-	float dither = vistaCloudHash12(gl_FragCoord.xy) * stepLen;
+	// A fixed mid-step offset keeps the half-resolution shadow smooth; a
+	// per-pixel hash here turns into visible grain on close terrain.
+	float dither = 0.5 * stepLen;
 	vec3 rayPos = sceneRel + sunDir * (t0 + dither);
 	float opticalDepth = 0.0;
 

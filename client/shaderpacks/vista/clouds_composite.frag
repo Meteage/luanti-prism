@@ -16,11 +16,6 @@ uniform vec3 sunColor;
 
 CENTROID_ VARYING_ mediump vec2 varTexCoord;
 
-float hash12(vec2 p)
-{
-	return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
-}
-
 vec3 worldRelFromDepth(vec2 uv, float depth)
 {
 	vec4 clip = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
@@ -57,6 +52,7 @@ void main(void)
 	}
 
 	vec3 color = scene * (1.0 - cloud.a) + cloud.rgb;
-	float dither = (hash12(gl_FragCoord.xy) - 0.5) / 255.0;
-	gl_FragColor = vec4(clamp(color + dither, 0.0, 1.0), 1.0);
+	// No per-pixel hash dither: it reads as grain on close terrain. The cloud
+	// layer itself is already half-resolution and blurred.
+	gl_FragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
 }

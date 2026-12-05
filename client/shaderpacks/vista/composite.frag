@@ -35,11 +35,6 @@ CENTROID_ VARYING_ mediump vec2 varTexCoord;
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
-float hash12(vec2 p)
-{
-	return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
-}
-
 float linearDepth(float depth)
 {
 	float z = depth * 2.0 - 1.0;
@@ -106,7 +101,8 @@ void main(void)
 	color *= clamp(vignette, 0.0, 1.0);
 
 	color = clamp(color, 0.0, 1.0);
-	// Ordered-ish dither of roughly one 8-bit step.
-	float dither = (hash12(gl_FragCoord.xy) - 0.5) / 255.0;
-	gl_FragColor = vec4(color + dither, 1.0);
+	// Do not add per-pixel hash dither here: on close or dark surfaces it is
+	// visible as grain. The engine's `debanding` setting can handle banding,
+	// and the cloud layer has its own half-resolution dither/blur.
+	gl_FragColor = vec4(color, 1.0);
 }
