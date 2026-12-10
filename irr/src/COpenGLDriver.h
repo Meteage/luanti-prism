@@ -189,6 +189,9 @@ public:
 	//! Compare in SMaterial doesn't check texture parameters, so we should call this on each OnRender call.
 	virtual void setTextureRenderStates(const SMaterial &material, bool resetAllRenderstates);
 
+	//! Bind a texture to one unit without changing the current material.
+	bool setTexture(u32 stage, ITexture *texture) override;
+
 	//! Get a vertex shader constant index.
 	s32 getVertexShaderConstantID(const c8 *name) override;
 

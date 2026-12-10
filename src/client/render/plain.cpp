@@ -5,6 +5,7 @@
 
 #include "plain.h"
 #include "secondstage.h"
+#include "shaderpack.h"
 #include "settings.h"
 #include "client/camera.h"
 #include "client/client.h"
@@ -99,13 +100,28 @@ std::unique_ptr<RenderStep> create3DStage(Client *client, v2f scale)
 
 	if (g_settings->getBool("enable_post_processing") || has_shader_pack) {
 		RenderPipeline *pipeline = new RenderPipeline();
+
+		// Pre-3D passes (`prepare`/`begin`) must run before the scene, and the
+		// buffers they write are read by the post-3D passes, so both stages
+		// share one TextureBuffer. It is only created when the pack actually
+		// needs it, keeping the no-pack path allocation-free.
+		TextureBuffer *shared_buffer = nullptr;
+		auto *pack = shaderpack::getPreloaded();
+		if (pack && (pack->hasPreparePasses() ||
+				!pack->getMaterialBufferName().empty())) {
+			shared_buffer = pipeline->createOwned<TextureBuffer>();
+			pack->appendPreparePasses(pipeline, shared_buffer, scale, client);
+		}
+
 		pipeline->addStep(pipeline->own(std::unique_ptr<RenderStep>(step)));
 
 		RenderStep *effect;
 		if (g_settings->getBool("enable_post_processing"))
-			effect = addPostProcessing(pipeline, step, scale, client);
+			effect = addPostProcessing(pipeline, step, scale, client,
+					shared_buffer);
 		else
-			effect = addShaderPackOnly(pipeline, step, scale, client);
+			effect = addShaderPackOnly(pipeline, step, scale, client,
+					shared_buffer);
 
 		effect->setRenderTarget(pipeline->getOutput());
 		step = pipeline;

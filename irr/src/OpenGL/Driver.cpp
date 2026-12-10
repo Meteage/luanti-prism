@@ -450,6 +450,19 @@ void COpenGL3DriverBase::createMaterialRenderers()
 	delete[] fs2DData;
 }
 
+bool COpenGL3DriverBase::setTexture(u32 stage, ITexture *texture)
+{
+	// Luanti addition for shader packs: bind one extra texture unit after the
+	// material was applied, without changing Material. The binding survives
+	// until the next setMaterial() call restores the unit from the material.
+	if (!CacheHandler || stage >= Feature.MaxTextureUnits)
+		return false;
+	// Pending 2D quads must not cross a texture state change.
+	flush2DBatch();
+	CacheHandler->getTextureCache().set(stage, texture, EST_ACTIVE_ON_CHANGE);
+	return true;
+}
+
 bool COpenGL3DriverBase::setMaterialTexture(u32 layerIdx, const video::ITexture *texture)
 {
 	// Binding a texture is a state change that pending 2D quads must not cross.

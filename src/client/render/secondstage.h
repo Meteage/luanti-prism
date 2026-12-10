@@ -104,7 +104,15 @@ private:
 };
 
 
-RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep, v2f scale, Client *client);
+/**
+ * Build the built-in post-processing chain and append the pack passes.
+ *
+ * @param shared_buffer buffer created by the caller when the pack has pre-3D
+ *        passes (they must write into the same slots the post passes read).
+ *        When nullptr a new buffer is created by this function.
+ */
+RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep,
+		v2f scale, Client *client, TextureBuffer *shared_buffer = nullptr);
 
 /**
  * Minimal pipeline for a shader pack when built-in post-processing is disabled.
@@ -112,5 +120,9 @@ RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep
  *
  * A material-only pack (no passes) applies its nodes shader hook and returns
  * @p previousStep without creating any render target.
+ *
+ * @param shared_buffer buffer created by the caller for pre-3D passes; when
+ *        nullptr a new buffer is created by this function.
  */
-RenderStep *addShaderPackOnly(RenderPipeline *pipeline, RenderStep *previousStep, v2f scale, Client *client);
+RenderStep *addShaderPackOnly(RenderPipeline *pipeline, RenderStep *previousStep,
+		v2f scale, Client *client, TextureBuffer *shared_buffer = nullptr);

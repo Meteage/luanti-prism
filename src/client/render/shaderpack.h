@@ -167,6 +167,10 @@ struct ShaderPackBuffer
 	/// `buffer.<name>` read the previous slot; outputs write the current slot,
 	/// which is swapped to "previous" at the end of the frame.
 	bool history = false;
+	/// Expose this buffer to the nodes/object material shaders as
+	/// `u_pack_texture` (texture unit 2). At most one buffer or texture may
+	/// set this; a buffer wins over a texture with a warning.
+	bool material = false;
 };
 
 /// A `texture.<name>.*` declaration. The image is loaded lazily when the
@@ -178,6 +182,9 @@ struct ShaderPackTexture
 	std::string file;
 	ShaderPackFilter filter = ShaderPackFilter::LINEAR;
 	ShaderPackWrap wrap = ShaderPackWrap::CLAMP;
+	/// Expose this image to the nodes/object material shaders as
+	/// `u_pack_texture` (texture unit 2).
+	bool material = false;
 };
 
 /// UI-only metadata from `param.<scope>.<name>.*`.
@@ -263,6 +270,53 @@ public:
 	IShaderUniformSetter *create(const std::string &name) override;
 };
 
+/// Texture unit used for the texture exposed to the material shaders.
+///
+/// The nodes shader uses unit 0 for the node texture, unit 1 for the crack
+/// overlay and unit 3 for the shadow map; the object shader uses 0 and 3. Unit
+/// 2 is the only free unit on both, so the pack texture is bound there.
+constexpr u8 MATERIAL_TEXTURE_UNIT = 2;
+
+/**
+ * Bind (or replace) the texture that the nodes and object shaders sample
+ * through `u_pack_texture`.
+ *
+ * Called once by the pack loader for an image exposed with
+ * `texture.<name>.material = true`, or once per frame by the pre-3D pass chain
+ * for a buffer exposed with `buffer.<name>.material = true`. The pointer is
+ * owned by the driver or the render pipeline; this module never deletes it.
+ */
+void setMaterialTexture(video::ITexture *texture, v2u32 size);
+
+/// Forget the texture bound by setMaterialTexture(). The material shaders then
+/// sample the unbound unit, which reads as transparent black.
+void clearMaterialTexture();
+
+/// The currently bound material texture, or nullptr.
+video::ITexture *getMaterialTexture();
+
+/// Size of the currently bound material texture in pixels (0x0 if none).
+v2u32 getMaterialTextureSize();
+
+/**
+ * Forget the material texture if it belongs to @p buffer.
+ *
+ * Called from TextureBuffer's destructor so a destroyed render pipeline can
+ * never leave the material shaders pointing at freed render targets.
+ */
+void forgetMaterialTextureBuffer(const TextureBuffer *buffer);
+
+/**
+ * Creates setters that expose the pack texture and its size to the nodes and
+ * object material shaders. Registered once per ShaderSource, like the material
+ * uniform factory, so no per-shader allocation happens here.
+ */
+class MaterialTextureFactory : public IShaderUniformSetterFactory
+{
+public:
+	IShaderUniformSetter *create(const std::string &name) override;
+};
+
 /**
  * A post-processing shader pack loaded from a `shaderpacks/<name>/pack.conf`.
  *
@@ -327,6 +381,32 @@ public:
 	/// nodes and/or object shader.
 	bool hasPasses() const { return !m_passes.empty(); }
 
+	/// Whether any pass runs after the 3D scene (everything except the
+	/// `prepare`/`begin` stages). Only these passes can read the scene,
+	/// `original`, depth, the G-buffer or the shadow map.
+	bool hasPostPasses() const;
+
+	/// Whether any pass runs before the 3D scene (`prepare`/`begin` stages).
+	/// These passes can only read named buffers and pack textures, and must
+	/// write a named buffer.
+	bool hasPreparePasses() const;
+
+	/// Name of the buffer exposed to the material shaders through
+	/// `u_pack_texture`, or an empty string when no buffer is exposed.
+	const std::string &getMaterialBufferName() const
+	{ return m_material_buffer; }
+
+	/// Slot of the buffer returned by getMaterialBufferName(), or 0xFF.
+	u8 getMaterialBufferSlot() const;
+
+	/// Name of the image exposed to the material shaders through
+	/// `u_pack_texture`, or an empty string when no image is exposed.
+	const std::string &getMaterialTextureName() const
+	{ return m_material_texture; }
+
+	/// Load (or return the cached) image named by getMaterialTextureName().
+	video::ITexture *getMaterialTexture(video::IVideoDriver *driver);
+
 	/// Whether material effects are still active. Cleared by
 	/// disableMaterialEffects().
 	bool isActive() const { return m_active; }
@@ -386,6 +466,25 @@ public:
 			u8 input_texture, v2f scale, Client *client,
 			RenderTarget *final_target = nullptr);
 
+	/**
+	 * Append the `prepare`/`begin` passes to the pipeline.
+	 *
+	 * Must be called before the 3D scene step is added, because these passes
+	 * run before the scene exists. They can read named buffers and pack
+	 * textures only; scene, original, depth, G-buffer and shadow inputs are
+	 * not available yet. Every prepare pass must write a named buffer through
+	 * `pass.<name>.output`.
+	 *
+	 * A pass that exposes its output buffer to the material shaders
+	 * (`buffer.<name>.material = true`) also installs a step that binds that
+	 * buffer to the material texture unit for the following 3D draws.
+	 *
+	 * @return the last appended step, or nullptr if the pack has no prepare
+	 *         passes
+	 */
+	RenderStep *appendPreparePasses(RenderPipeline *pipeline,
+			TextureBuffer *buffer, v2f scale, Client *client);
+
 private:
 	struct Pass
 	{
@@ -407,6 +506,10 @@ private:
 
 		std::string name;
 		std::vector<Input> inputs;
+		// True if `pass.<name>.inputs` was configured explicitly. An omitted
+		// list defaults to `scene`, except for pre-3D passes which have no
+		// scene to read.
+		bool inputs_configured = false;
 		// Parallel to `inputs`: empty for SCENE/ORIGINAL/DEPTH, the buffer name
 		// for BUFFER entries.
 		std::vector<std::string> input_buffers;
@@ -502,6 +605,19 @@ private:
 	 */
 	bool validateMaterialVariants(IWritableShaderSource *source);
 
+	// Fixed slot of every named buffer, derived from the sorted declaration
+	// order. Used by both the pre-3D and the post-3D pass builders.
+	void buildBufferIndices(std::map<std::string, size_t> &indices) const;
+
+	// Configure the texture of one named buffer slot (current or history).
+	// Returns the slot; repeated calls for the same slot are no-ops so the
+	// texture definition is not marked dirty on every pipeline build.
+	u8 allocateBufferTexture(TextureBuffer *buffer,
+			video::IVideoDriver *driver, const ShaderPackBuffer &definition,
+			size_t index, bool history_slot, v2f scale,
+			video::ECOLOR_FORMAT fallback_format,
+			std::map<u8, bool> &allocated);
+
 	std::string m_name;
 	// Absolute pack directory, stored so pack textures can be resolved when
 	// the render pipeline is built.
@@ -514,6 +630,14 @@ private:
 	// G-buffer (`normal`, `light` or `material`).
 	bool m_wants_gbuffer = false;
 	std::vector<Pass> m_passes;
+	// `prepare`/`begin` passes, run before the 3D scene. They are kept apart
+	// from m_passes so each list can be appended at the right place in the
+	// rendering pipeline.
+	std::vector<Pass> m_prepare_passes;
+	// Name of the buffer or image exposed to the material shaders, if any.
+	// A buffer wins over an image when a pack declares both.
+	std::string m_material_buffer;
+	std::string m_material_texture;
 	// Parsed v2 declarations. Buffers are allocated by appendPasses(); pack
 	// textures are loaded on first use while building the pipeline.
 	std::map<std::string, ShaderPackBuffer> m_buffers;

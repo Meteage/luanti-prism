@@ -60,7 +60,8 @@ format only; Iris/OptiFine files are never loaded or emulated.
 | History and temporal data | Implemented | `buffer.<name>.history = true` allocates a previous-frame slot that is swapped at the end of the frame. `previousViewMatrix`, `previousProjectionMatrix`, `previousViewProjection` and `previousCameraPosition` provide reprojection state. See `taa` and `motion-blur`. |
 | Pack-pass MRT outputs | Implemented | `pass.<name>.output` accepts up to four declared `buffer.<name>` targets with the same `scale`. The pass shader writes them with the `SHADERPACK_OUT0..3` macros; `scene` reads the first target. See [Pack-pass MRT outputs](#pack-pass-mrt-outputs). |
 | Per-category programs | Implemented | `program.<category>.vertex`, `.fragment` and `.hook` replace or extend the built-in terrain, water, entity, wield, cloud, star/sky, selection, minimap and inventory shaders. `program.terrain`/`water` alias `nodes_shader`; `program.entities`/`wield` alias `object_shader`. See [Per-category programs](#per-category-programs). |
-| Pre-3D `prepare` / `begin` stages | Not implemented | `pass.<name>.stage` orders passes inside the pack chain only; every pack pass still runs after the built-in post-processing chain (`second_stage`). |
+| Pre-3D `prepare` / `begin` stages | Implemented | Passes with `pass.<name>.stage = prepare` (or `begin`) run before the 3D scene, can read named buffers and pack textures, and must write a named buffer. See [Pre-3D stages](#pre-3d-stages). |
+| Material texture | Implemented | `buffer.<name>.material = true` or `texture.<name>.material = true` exposes one image or generated buffer to the nodes/object shaders as `u_pack_texture` (texture unit 2). See [Material texture](#material-texture). |
 | Custom shadow programs | Not implemented | A pack can sample the engine shadow map but cannot replace the shadow rendering programs. |
 | Iris/OptiFine format | Not supported | No `shaders.properties`, zip loading, Minecraft block/entity IDs, biomes or dimensions. |
 
@@ -234,6 +235,10 @@ The built-in examples are installed in
   pack also works on drivers without MRT. It also hides the engine's box cloud
   mesh and renders a half-resolution volumetric cloud layer from the depth
   buffer instead.
+- `preglow`: a pre-3D example. A `prepare` pass generates a procedural light
+  halo into `buffer.glow` before the scene, and the node/object hooks sample it
+  through `u_pack_texture`. It has no post-3D passes, so the visible effect is
+  entirely produced by the material shaders.
 
 The advanced examples, their cost and limitations at a glance:
 
@@ -463,7 +468,7 @@ tables below mark what is usable today.
 | `pass.<name>.fragment` | GLSL file | Implemented. |
 | `pass.<name>.scale` | number, `0.25` to `1.0` | Implemented. |
 | `pass.<name>.inputs` | comma-separated inputs | Implemented for `scene`, `original`, `depth`, `normal`, `light`, `material`, `shadow`, `shadowColor`, `buffer.<name>` and `history.<name>`. |
-| `pass.<name>.stage` | `prepare`, `begin`, `deferred`, `composite`, `final`, `end` | Implemented as ordering inside the pack chain. All stages still run after `second_stage`; pre-3D prepare/begin is not implemented. |
+| `pass.<name>.stage` | `prepare`, `begin`, `deferred`, `composite`, `final`, `end` | Implemented. `prepare`/`begin` run before the 3D scene (see [Pre-3D stages](#pre-3d-stages)); the other stages run after `second_stage` in the listed order. |
 | `pass.<name>.clear` | `true` / `false` | Implemented. |
 | `pass.<name>.blend` | `off`, `alpha`, `add` | Implemented. |
 | `pass.<name>.depth_test` | `off`, `less`, `lequal` | Implemented. |
@@ -587,6 +592,112 @@ above. The G-buffer attachments are written by the built-in node/object
 material shaders (`ENABLE_GBUFFER`) and are read through `normal`, `light` and
 `material` inputs; pack passes cannot write them. Conversely, pack-output MRT
 never enables `ENABLE_GBUFFER` and never changes the 3D scene target.
+
+### Pre-3D stages
+
+`pass.<name>.stage = prepare` (or `begin`) makes a pass run **before** the 3D
+scene is drawn. This is the only way a pack can produce data that the scene
+itself uses: the pass writes a named buffer, and the material shaders sample
+it while the terrain and entities are drawn (see [Material
+texture](#material-texture)). Typical uses are procedural sky/light LUTs,
+noise or dither maps, a wind field, or a coarse depth/height buffer.
+
+```ini
+passes = glow
+
+pass.glow.vertex = screen.vert
+pass.glow.fragment = glow.frag
+pass.glow.stage = prepare
+pass.glow.output = buffer.glow
+
+buffer.glow.scale = 0.5
+buffer.glow.format = rgba8
+buffer.glow.material = true
+```
+
+Rules for pre-3D passes:
+
+- They must write a named buffer with `pass.<name>.output`. Without an output
+  the pass would draw into no target (the scene would immediately overwrite
+  the screen), so the pack is rejected with an error. Ping-pong outputs are
+  not used for this stage.
+- Only `buffer.<name>` / `history.<name>` inputs and `pass.<name>.textures`
+  are available. `scene`, `original`, `depth`, `normal`, `light`, `material`,
+  `shadow` and `shadowColor` do not exist yet; they bind the previous prepare
+  pass's output instead and the pack logs one warning per pass.
+- `scene` in a pre-3D pass means "the output of the previous prepare pass".
+  The first such pass has no `scene` texture; use its own uniforms instead.
+- Ordering: `prepare` passes run first (in the configured order), then
+  `begin` passes, then the scene. The usual `passes` list order is preserved
+  within a stage.
+- `clear`, `blend`, `depth_test`, `depth_write`, `cull`, `scale`, pack-level
+  uniforms and `pass.<name>.uniform.*` work exactly as for post-3D passes.
+- The buffers written here live in the same `TextureBuffer` as the post-3D
+  passes, so a `final`/`composite` pass can read them directly, and a
+  `history = true` buffer is swapped once at the end of the frame.
+- A pack may consist only of pre-3D passes. In that case the scene is still
+  drawn as usual (no post-processing chain is added), and the only visible
+  effect comes from material shaders sampling the generated buffer.
+
+The pre-3D stage also runs when `enable_post_processing = false`; the pack's
+buffers are created and filled before the scene in both modes.
+
+### Material texture
+
+The nodes and object shaders can sample **one** pack texture or generated
+buffer through two uniforms that are always declared for those two shaders:
+
+| Uniform | Type | Meaning |
+|---|---|---|
+| `u_pack_texture` | `sampler2D` | The exposed image or buffer, bound to texture unit 2. |
+| `u_pack_texture_size` | `vec2` | Pixel size of the exposed texture. |
+
+Expose a texture or a buffer with one key:
+
+```ini
+# an image shipped with the pack
+texture.lightlut.file = lightlut.png
+texture.lightlut.material = true
+
+# or a buffer generated by a pass
+buffer.glow.scale = 0.5
+buffer.glow.material = true
+```
+
+- Only one target can be exposed, because the material shaders have a single
+  free texture unit. If a pack declares both a buffer and a texture, the
+  buffer wins and the pack logs a warning. Declaring several candidates keeps
+  the last one in sorted name order.
+- For a buffer, the binding is refreshed once per frame before the scene, so
+  material shaders always see the buffer generated in the same frame. A buffer
+  written by a post-3D pass is one frame behind, because it is filled after
+  the scene.
+- `u_pack_texture` is unit 2: unit 0 holds the node/entity texture, unit 1 the
+  crack overlay and unit 3 the shadow map. Packs cannot bind more than one
+  material texture. If the driver has fewer than three texture units the
+  binding is skipped and the engine logs one warning; the shaders then sample
+  an empty texture.
+- Sampling is available to material hooks and full material replacements of
+  `nodes_shader`/`object_shader` (`program.terrain`, `program.water`,
+  `program.entities`, `program.wield` and the legacy `nodes`/`objects` keys).
+  Other program categories do not declare the uniforms.
+- The sampler is screen-agnostic: use `u_pack_texture_size` to convert
+  `gl_FragCoord.xy` into UVs for a full-resolution prepare buffer, or use
+  world/node UVs for a tileable LUT.
+- The texture is a plain 2D texture; no filtering or wrap mode is applied by
+  the engine, so `buffer.<name>.filter`/`wrap` and `texture.<name>*` have no
+  effect on the material binding. Add an explicit LUT sampler in the hook if
+  you need different filtering.
+
+Example hook for a node shader (the `preglow` pack ships a complete version):
+
+```glsl
+uniform float u_glow;
+
+vec2 pack_uv = gl_FragCoord.xy / max(u_pack_texture_size, vec2(1.0));
+vec3 glow = texture2D(u_pack_texture, pack_uv).rgb;
+col.rgb += glow * clamp(u_glow, 0.0, 2.0);
+```
 
 ### Shadow map inputs
 
@@ -934,9 +1045,11 @@ reads it through `scene`, and the next frame reads it through `history.frame`.
 | `buffer.<name>.wrap` | `clamp`, `repeat` |
 | `buffer.<name>.clear` | `true` / `false` |
 | `buffer.<name>.history` | `true` / `false` |
+| `buffer.<name>.material` | `true` / `false` — expose it to the material shaders as `u_pack_texture` |
 | `texture.<name>.file` | image file inside the pack |
 | `texture.<name>.filter` | `nearest`, `linear` |
 | `texture.<name>.wrap` | `clamp`, `repeat` |
+| `texture.<name>.material` | `true` / `false` — expose it to the material shaders as `u_pack_texture` |
 
 `texture.<name>.file` is a pack-relative path. It is resolved with the same
 path safety rules as `#include`, loaded through the video driver when the
@@ -1691,13 +1804,21 @@ force a G-buffer onto packs that only use `scene` and `depth`.
   warning once; it is not an error.
 - `stage`, `clear`, `blend`, `depth_test`, `depth_write`, `cull`, `output`,
   named `buffer.*` targets, pack-pass MRT outputs, `pass.textures` /
-  `texture.*` and the scene G-buffer (`normal` / `light` / `material`) are
-  implemented. All stages still run after `second_stage`; pre-3D
-  `prepare`/`begin` is not implemented. A G-buffer pack disables MSAA/SSAA for
+  `texture.*`, the scene G-buffer (`normal` / `light` / `material`) and the
+  pre-3D `prepare`/`begin` stages are implemented. `prepare`/`begin` run before
+  the scene and must write a named buffer; a pre-3D pass without `output` is
+  rejected with an error, and its scene/depth/G-buffer inputs are ignored with
+  a warning. A G-buffer pack disables MSAA/SSAA for
   that pack and needs a driver with MRT plus a compatibility profile (otherwise
   the inputs fall back to the scene color with a warning). Pack-output MRT
   needs a driver with multiple render targets as well; use one to four declared
   buffers with the same `scale` and write them with `SHADERPACK_OUT0..3`.
+- A material shader that samples `u_pack_texture` and gets black usually has
+  no exposed texture: set `buffer.<name>.material = true` or
+  `texture.<name>.material = true`, and make sure some pass actually writes the
+  buffer. Only the nodes and object shaders declare the sampler, and only one
+  texture can be exposed. If the log warns that the driver cannot bind the
+  material texture, the driver exposes fewer than three texture units.
 - `ssao`, `ssr` and `shadow-aware` read the `normal` G-buffer. If normals or
   the effect look wrong, check that the driver supports MRT and the
   compatibility GLSL path, and remember that a G-buffer pack disables

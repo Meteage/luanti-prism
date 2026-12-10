@@ -101,6 +101,9 @@ public:
 	//! Sets a material.
 	void setMaterial(const SMaterial &material) override;
 
+	//! Bind a texture to one unit without changing the current material.
+	bool setTexture(u32 stage, ITexture *texture) override;
+
 	//! Enable/disable the 2D override material. Flushes the pending 2D batch
 	//! because chooseMaterial2D() reads the override state for every batch.
 	void enableMaterial2D(bool enable = true) override;

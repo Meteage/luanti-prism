@@ -337,9 +337,11 @@ local PASS_FIELDS = {
 }
 local BUFFER_FIELDS = {
 	scale = true, format = true, filter = true, wrap = true,
-	clear = true, history = true,
+	clear = true, history = true, material = true,
 }
-local TEXTURE_FIELDS = {file = true, filter = true, wrap = true}
+local TEXTURE_FIELDS = {file = true, filter = true, wrap = true,
+	material = true}
+local PRE_SCENE_STAGES = {prepare = true, begin = true}
 local PASS_INPUTS = {
 	scene = true, original = true, depth = true,
 	shadow = true, shadowColor = true, shadow_color = true,
@@ -628,6 +630,26 @@ local function analyze_pack(dir, conf)
 				if not textures[texture_name] then
 					add("warning", textures_key ..
 							": undeclared texture \"" .. texture_name .. "\"")
+				end
+			end
+		end
+
+		-- prepare/begin run before the 3D scene: no scene, depth, G-buffer or
+		-- shadow map exists yet, and the output must go to a named buffer.
+		local stage = pass_value(pass_name, "stage")
+		if stage and PRE_SCENE_STAGES[trim(stage)] then
+			if not output then
+				add("error", "pass \"" .. pass_name .. "\" runs before the 3D " ..
+						"scene but has no \"output\" buffer")
+			end
+			if inputs then
+				for _, part in ipairs(meta_list(inputs)) do
+					if not (part:match("^buffer%.") or
+							part:match("^history%.")) then
+						add("warning", "pass \"" .. pass_name .. "\": input \"" ..
+								part .. "\" is not available before the " ..
+								"3D scene and is ignored")
+					end
 				end
 			end
 		end

@@ -1510,6 +1510,16 @@ void COpenGLDriver::setMaterial(const SMaterial &material)
 	}
 }
 
+bool COpenGLDriver::setTexture(u32 stage, ITexture *texture)
+{
+	// Luanti addition for shader packs: bind one extra texture unit after the
+	// material was applied, without touching the material state.
+	if (stage >= Feature.MaxTextureUnits)
+		return false;
+	CacheHandler->getTextureCache().set(stage, texture, EST_ACTIVE_ON_CHANGE);
+	return true;
+}
+
 //! prints error if an error happened.
 bool COpenGLDriver::testGLError(int code)
 {

@@ -486,6 +486,13 @@ ShaderSource::ShaderSource()
 	addShaderUniformSetterFactory(
 			std::make_unique<shaderpack::MaterialUniformFactory>());
 
+	// The pack texture exposed to the nodes/object shaders (`u_pack_texture`).
+	// The factory only creates a setter for those two shaders, so no other
+	// material pays for it.
+	shaderpack::clearMaterialTexture();
+	addShaderUniformSetterFactory(
+			std::make_unique<shaderpack::MaterialTextureFactory>());
+
 	auto *driver = RenderingEngine::get_video_driver();
 	const auto driver_type = driver->getDriverType();
 	if (driver_type != video::EDT_NULL) {
@@ -863,6 +870,17 @@ void ShaderSource::generateShader(ShaderInfo &shaderinfo)
 
 	// legacy semantic texture name
 	fragment_header += "#define baseTexture texture0\n";
+
+	// Shader packs can expose one image or generated buffer to the material
+	// shaders on the only free texture unit (2). The sampler is declared for
+	// every variant so hooks and full replacements can sample it without a
+	// conditional, and `u_pack_texture_size` avoids a separate screen-size
+	// uniform for full-resolution prepare buffers.
+	if (name == "nodes_shader" || name == "object_shader") {
+		fragment_header +=
+				"uniform sampler2D u_pack_texture;\n"
+				"uniform mediump vec2 u_pack_texture_size;\n";
+	}
 
 	/// Unique name of this shader, for debug/logging
 	std::string log_name = name;

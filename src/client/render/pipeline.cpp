@@ -5,6 +5,7 @@
 #include "pipeline.h"
 #include "client/client.h"
 #include "client/hud.h"
+#include "client/render/shaderpack.h"
 #include "gettext.h"
 #include "IRenderTarget.h"
 #include "SColor.h"
@@ -15,8 +16,13 @@
 
 TextureBuffer::~TextureBuffer()
 {
-	for (u32 index = 0; index < m_textures.size(); index++)
-		m_driver->removeTexture(m_textures[index]);
+	// The material shaders may sample this buffer through u_pack_texture;
+	// drop the binding before the render targets are removed.
+	shaderpack::forgetMaterialTextureBuffer(this);
+	for (u32 index = 0; index < m_textures.size(); index++) {
+		if (m_textures[index] && m_driver)
+			m_driver->removeTexture(m_textures[index]);
+	}
 	m_textures.clear();
 }
 

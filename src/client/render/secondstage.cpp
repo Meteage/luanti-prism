@@ -231,9 +231,14 @@ void PostProcessingStep::setBlendMode(bool enabled, bool additive)
 					video::EBF_ONE_MINUS_SRC_ALPHA);
 }
 
-RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep, v2f scale, Client *client)
+RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep,
+		v2f scale, Client *client, TextureBuffer *shared_buffer)
 {
-	auto buffer = pipeline->createOwned<TextureBuffer>();
+	// Pre-3D prepare passes run before the scene and write into named buffers.
+	// They must share this buffer with the post-3D passes, otherwise the
+	// buffers would be generated in one TextureBuffer and sampled from another.
+	auto buffer = shared_buffer ? shared_buffer :
+			pipeline->createOwned<TextureBuffer>();
 	auto driver = client->getSceneManager()->getVideoDriver();
 
 	// configure texture formats
@@ -527,7 +532,7 @@ RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep
 
 	RenderStep *last_step = effect;
 
-	if (shader_pack && shader_pack->hasPasses()) {
+	if (shader_pack && shader_pack->hasPostPasses()) {
 		// Render the built-in final output into a dedicated texture so pack
 		// passes can use it as the immutable `original` input, then chain the
 		// pack passes after it. Material-only packs leave the final step
@@ -547,13 +552,13 @@ RenderStep *addPostProcessing(RenderPipeline *pipeline, RenderStep *previousStep
 }
 
 RenderStep *addShaderPackOnly(RenderPipeline *pipeline, RenderStep *previousStep,
-		v2f scale, Client *client)
+		v2f scale, Client *client, TextureBuffer *shared_buffer)
 {
 	// The pack was preloaded by Game before scene objects were created. A
 	// material-only pack needs no render target here: the built-in step keeps
 	// drawing to the screen.
 	auto *shader_pack = shaderpack::getPreloaded();
-	if (!shader_pack || !shader_pack->hasPasses())
+	if (!shader_pack || !shader_pack->hasPostPasses())
 		return previousStep;
 
 	// AA settings are handled by addPostProcessing() only. In pack-only mode the
@@ -598,7 +603,8 @@ RenderStep *addShaderPackOnly(RenderPipeline *pipeline, RenderStep *previousStep
 	const video::ECOLOR_FORMAT color_format = selectColorFormat(driver);
 	const video::ECOLOR_FORMAT depth_format = selectDepthFormat(driver);
 
-	TextureBuffer *buffer = pipeline->createOwned<TextureBuffer>();
+	TextureBuffer *buffer = shared_buffer ? shared_buffer :
+			pipeline->createOwned<TextureBuffer>();
 	buffer->setTexture(shaderpack::TEXTURE_SCENE, scale, "shaderpack_scene", color_format);
 	buffer->setTexture(shaderpack::TEXTURE_DEPTH, scale, "shaderpack_depth", depth_format);
 

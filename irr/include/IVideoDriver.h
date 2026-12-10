@@ -333,6 +333,16 @@ public:
 	//! Remove all hardware buffers
 	virtual void removeAllHardwareBuffers() = 0;
 
+	//! Bind a texture to one texture unit without changing the current material.
+	/** This is a Luanti addition used by shader packs to expose one extra
+	texture (generated or loaded by the pack) to the material shaders. The
+	next setMaterial() call restores the texture of that unit from the
+	material, so the binding only lasts for the following draw calls.
+	\param stage Texture unit to bind to.
+	\param texture Texture to bind, or 0 to unbind the unit.
+	\return false if the driver ignored the request (unsupported stage). */
+	virtual bool setTexture(u32 stage, ITexture *texture) { return false; }
+
 	//! Create occlusion query.
 	/** Use node for identification and mesh for occlusion test. */
 	virtual void addOcclusionQuery(scene::ISceneNode *node,
