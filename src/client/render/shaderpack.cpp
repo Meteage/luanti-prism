@@ -1138,19 +1138,17 @@ bool expand_includes_recursive(IncludeContext &ctx, const std::string &source,
 
 } // namespace
 
-void setMaterialUniforms(std::vector<ShaderPackUniform> nodes,
-		std::vector<ShaderPackUniform> objects)
+void setMaterialUniforms(
+		std::map<std::string, std::vector<ShaderPackUniform>> shaders)
 {
 	MaterialUniformStore &store = materialUniformStore();
-	store.nodes = std::move(nodes);
-	store.objects = std::move(objects);
+	store.shaders = std::move(shaders);
 }
 
 void clearMaterialUniforms()
 {
 	MaterialUniformStore &store = materialUniformStore();
-	store.nodes.clear();
-	store.objects.clear();
+	store.shaders.clear();
 }
 
 IShaderUniformSetter *MaterialUniformFactory::create(const std::string &name)
@@ -1158,10 +1156,9 @@ IShaderUniformSetter *MaterialUniformFactory::create(const std::string &name)
 	const MaterialUniformStore &store = materialUniformStore();
 	// Copy the parsed uniforms so a setter remains valid even if the global
 	// store is cleared before its shader is rebuilt or destroyed.
-	if (name == "nodes_shader" && !store.nodes.empty())
-		return new MaterialUniformSetter(store.nodes);
-	if (name == "object_shader" && !store.objects.empty())
-		return new MaterialUniformSetter(store.objects);
+	auto it = store.shaders.find(name);
+	if (it != store.shaders.end() && !it->second.empty())
+		return new MaterialUniformSetter(it->second);
 	return nullptr;
 }
 
@@ -2146,10 +2143,10 @@ bool ShaderPack::loadFromSetting(Client *client)
 		return false;
 	}
 
-	// Declared uniforms collected from the applied GLSL sources. Used below to
-	// coerce the configured values to the type the shader expects.
-	DeclaredUniformTypes nodes_declared_uniforms;
-	DeclaredUniformTypes objects_declared_uniforms;
+	// Declared uniforms collected from the applied GLSL sources, keyed by the
+	// built-in shader they belong to. Used below to coerce the configured
+	// values to the type each shader expects.
+	std::map<std::string, DeclaredUniformTypes> declared_by_shader;
 	DeclaredUniformTypes pass_declared_uniforms;
 
 	auto find_override = [&](const std::string &shader_name) -> MaterialOverride * {
@@ -2166,18 +2163,13 @@ bool ShaderPack::loadFromSetting(Client *client)
 		}
 		return nullptr;
 	};
-	// Only the node and object shaders expose `u_*` material uniforms.
+	// Material uniforms are available to every built-in material shader, so
+	// keep the declared types per shader instead of only for nodes/objects.
 	auto merge_declared_uniforms = [&](const std::string &shader_name,
 			const DeclaredUniformTypes &declared) {
-		DeclaredUniformTypes *target = nullptr;
-		if (shader_name == "nodes_shader")
-			target = &nodes_declared_uniforms;
-		else if (shader_name == "object_shader")
-			target = &objects_declared_uniforms;
-		if (!target)
-			return;
+		DeclaredUniformTypes &target = declared_by_shader[shader_name];
 		for (const auto &entry : declared)
-			(*target)[entry.first] = entry.second;
+			target[entry.first] = entry.second;
 	};
 
 	// Apply and validate full program replacements before the hooks. A
@@ -2247,17 +2239,66 @@ bool ShaderPack::loadFromSetting(Client *client)
 	// declared by the applied GLSL sources. Without this an integer literal
 	// such as `= 1` would use the int setter for a `uniform float` and
 	// silently stay 0, and a vec3/vec4 mismatch would fail silently as well.
-	apply_uniform_types(nodes_declared_uniforms, m_param_metadata, "nodes.",
-			nodes_uniforms, nodes_uniform_values);
-	apply_uniform_types(objects_declared_uniforms, m_param_metadata,
+	apply_uniform_types(declared_by_shader["nodes_shader"], m_param_metadata,
+			"nodes.", nodes_uniforms, nodes_uniform_values);
+	apply_uniform_types(declared_by_shader["object_shader"], m_param_metadata,
 			"objects.", objects_uniforms, objects_uniform_values);
+
+	// Build the per-shader material uniform sets. Pack-level `uniform.*`
+	// constants are exposed to every material shader that declares them in its
+	// hook or replacement, so one setting can drive all categories. The legacy
+	// `nodes.uniform.*` / `objects.uniform.*` values override pack-level ones
+	// with the same name for those two shaders.
+	std::map<std::string, std::vector<ShaderPackUniform>> material_shader_uniforms;
+	for (const std::string &shader_name : {
+			"nodes_shader", "object_shader", "cloud_shader", "stars_shader",
+			"selection_shader", "minimap_shader", "inventory_shader"}) {
+		auto declared_it = declared_by_shader.find(shader_name);
+		const DeclaredUniformTypes *declared =
+				declared_it == declared_by_shader.end() ? nullptr :
+				&declared_it->second;
+
+		std::vector<ShaderPackUniform> uniforms;
+		if (declared) {
+			for (size_t i = 0; i < m_pack_uniforms.size(); ++i) {
+				if (!declared->count(m_pack_uniforms[i].name))
+					continue;
+				std::vector<ShaderPackUniform> coerced {m_pack_uniforms[i]};
+				std::vector<std::string> raw {i < m_pack_uniform_values.size() ?
+						m_pack_uniform_values[i] : std::string()};
+				apply_uniform_types(*declared, ShaderPackParamMetadataMap(),
+						"", coerced, raw);
+				uniforms.push_back(std::move(coerced.front()));
+			}
+		}
+
+		const std::vector<ShaderPackUniform> *override_uniforms = nullptr;
+		if (shader_name == "nodes_shader")
+			override_uniforms = &nodes_uniforms;
+		else if (shader_name == "object_shader")
+			override_uniforms = &objects_uniforms;
+		if (override_uniforms) {
+			for (const ShaderPackUniform &uniform : *override_uniforms) {
+				auto existing = std::find_if(uniforms.begin(), uniforms.end(),
+						[&](const ShaderPackUniform &entry) {
+							return entry.name == uniform.name;
+						});
+				if (existing != uniforms.end())
+					*existing = uniform;
+				else
+					uniforms.push_back(uniform);
+			}
+		}
+
+		if (!uniforms.empty())
+			material_shader_uniforms[shader_name] = std::move(uniforms);
+	}
 
 	// Install the material uniforms before the final rebuild so the material
 	// setters use the coerced types.
 	bool material_uniforms_active = false;
-	if (has_material_uniforms) {
-		setMaterialUniforms(std::move(nodes_uniforms),
-				std::move(objects_uniforms));
+	if (!material_shader_uniforms.empty()) {
+		setMaterialUniforms(std::move(material_shader_uniforms));
 		material_uniforms_active = true;
 	}
 
@@ -2267,10 +2308,9 @@ bool ShaderPack::loadFromSetting(Client *client)
 	// drawtypes) may still fail; the content rebuild in
 	// Client::afterContentReceived() is the final safety net.
 	const bool variants_disabled = validateMaterialVariants(source);
-	if (has_material_uniforms) {
+	if (material_uniforms_active) {
 		const MaterialUniformStore &store = materialUniformStore();
-		material_uniforms_active =
-				!store.nodes.empty() || !store.objects.empty();
+		material_uniforms_active = !store.shaders.empty();
 	}
 
 	// Rebuild once for all overrides, hooks and uniforms. The validation
@@ -3341,10 +3381,9 @@ bool ShaderPack::validateMaterialVariants(IWritableShaderSource *source)
 			mat_override.active = false;
 		}
 		MaterialUniformStore &store = materialUniformStore();
-		if (shader_name == "nodes_shader")
-			store.nodes.clear();
-		else if (shader_name == "object_shader")
-			store.objects.clear();
+		// A shader whose hook/override was disabled no longer consumes its
+		// material uniforms; drop them so a rebuild cannot set stale values.
+		store.shaders.erase(shader_name);
 	};
 
 	auto validate_matrix = [&](const std::string &shader_name,
@@ -4060,11 +4099,28 @@ void forgetMaterialTextureBuffer(const TextureBuffer *buffer)
 	}
 }
 
+bool hasMaterialSampler(const std::string &shader_name)
+{
+	// Built-in material shaders only. They all leave texture unit 2 unused:
+	// nodes use 0/1/3, objects 0/3, minimap 0/1, the rest only unit 0.
+	static const char *const names[] = {
+		"nodes_shader", "object_shader", "cloud_shader", "stars_shader",
+		"selection_shader", "minimap_shader", "inventory_shader",
+	};
+	for (const char *name : names) {
+		if (shader_name == name)
+			return true;
+	}
+	return false;
+}
+
 IShaderUniformSetter *MaterialTextureFactory::create(const std::string &name)
 {
-	// Only the two material shaders get the sampler. Their variants share the
-	// name, so this covers every material type and feature combination.
-	if (name == "nodes_shader" || name == "object_shader")
+	// Every material shader gets the setter; the sampler uniform is only
+	// declared for those names (see ShaderSource::generateShader), so the
+	// cached location is -1 for any shader that does not use it and the set
+	// call is a no-op.
+	if (hasMaterialSampler(name))
 		return new MaterialTextureSetter();
 	return nullptr;
 }

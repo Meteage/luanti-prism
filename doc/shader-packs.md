@@ -237,8 +237,9 @@ The built-in examples are installed in
   buffer instead.
 - `preglow`: a pre-3D example. A `prepare` pass generates a procedural light
   halo into `buffer.glow` before the scene, and the node/object hooks sample it
-  through `u_pack_texture`. It has no post-3D passes, so the visible effect is
-  entirely produced by the material shaders.
+  through `u_pack_texture`; a cloud hook samples the same buffer. It has no
+  post-3D passes, so the visible effect is entirely produced by the material
+  shaders.
 
 The advanced examples, their cost and limitations at a glance:
 
@@ -678,9 +679,13 @@ buffer.glow.material = true
   binding is skipped and the engine logs one warning; the shaders then sample
   an empty texture.
 - Sampling is available to material hooks and full material replacements of
-  `nodes_shader`/`object_shader` (`program.terrain`, `program.water`,
-  `program.entities`, `program.wield` and the legacy `nodes`/`objects` keys).
-  Other program categories do not declare the uniforms.
+  every built-in material shader: `nodes_shader` (terrain, water, nodes),
+  `object_shader` (entities, wield), `cloud_shader`, `stars_shader`
+  (stars/sky), `selection_shader`, `minimap_shader` and `inventory_shader`.
+  Pass and post-processing shaders never declare the uniforms.
+- The sky dome itself is drawn with a fixed-function coloured quad, so
+  `program.stars`/`program.sky` hooks only affect the star layer (see
+  [Per-category programs](#per-category-programs)).
 - The sampler is screen-agnostic: use `u_pack_texture_size` to convert
   `gl_FragCoord.xy` into UVs for a full-resolution prepare buffer, or use
   world/node UVs for a tileable LUT.
@@ -1099,9 +1104,9 @@ over the scene.
 
 | Key | Value | Status |
 |---|---|---|
-| `uniform.<name>` | constant value | Implemented for pass shaders; exposed as `u_<name>`. |
-| `nodes.uniform.<name>` | constant value | Implemented; same as v1. |
-| `objects.uniform.<name>` | constant value | Implemented; same as v1. |
+| `uniform.<name>` | constant value | Implemented; exposed as `u_<name>` to pass shaders and to every material shader that declares it. |
+| `nodes.uniform.<name>` | constant value | Implemented; same as v1. Overrides a pack-level uniform of the same name for the nodes shader. |
+| `objects.uniform.<name>` | constant value | Implemented; same as v1. Overrides a pack-level uniform of the same name for the object shader. |
 | `pass.<name>.uniform.<name>` | constant value | Implemented. |
 | `param.uniform.<name>.*` | metadata | Implemented by the main-menu editor. |
 | `param.pass.<pass>.<name>.*` | metadata | Implemented by the main-menu editor. |
@@ -1109,9 +1114,12 @@ over the scene.
 | `param.objects.<name>.*` | metadata | Implemented by the main-menu editor. |
 
 Pack-level `uniform.<name>` constants are available to pass shaders as
-`u_<name>`. They are not yet guaranteed to reach the nodes or object shader;
-use `nodes.uniform.*` / `objects.uniform.*` for material constants. User
-overrides use the global uniform scope:
+`u_<name>`, and to any built-in material shader whose hook or replacement
+declares `uniform <type> u_<name>;`. That means one setting can drive terrain,
+entities, clouds, stars, the selection box, the minimap and inventory previews
+at once, and the value is coerced to the type each shader declares.
+`nodes.uniform.*` / `objects.uniform.*` override the pack-level value for those
+two shaders only. User overrides use the global uniform scope:
 
 ```ini
 uniform.wind_strength = 0.5
@@ -1356,9 +1364,10 @@ Keys:
   the same field twice is rejected with a warning and the first key wins.
 - An unknown category or field is an error and rejects the pack.
 - `program.terrain` and `program.entities` share `nodes.uniform.*` and
-  `objects.uniform.*` respectively. The other categories do not have a uniform
-  setter yet: their shaders can use engine-provided uniforms and literals, but
-  `uniform.*`, `nodes.uniform.*` and `objects.uniform.*` are not bound to them.
+  `objects.uniform.*` respectively, which override pack-level `uniform.*`
+  values for those shaders. Every category can use pack-level `uniform.*`
+  constants: declare `uniform <type> u_<name>;` in the hook or replacement and
+  the value is bound. There are no per-category uniform keys yet.
 - Particles are not exposed as a program category yet: their materials do not
   go through a replaceable shader source.
 
@@ -1367,7 +1376,9 @@ modify the category's local variables:
 
 - `clouds`: `col` (`vec4`), `varColor`, `eyeVec`, `fogColor`, `fogDistance`,
   `fogShadingParameter`.
-- `stars`: `materialColor` (`vec4`).
+- `stars`: `sky_color` (`vec4`), a writable copy of `materialColor`; the
+  uniform itself is read-only. Only the star layer uses this shader, not the
+  sky dome.
 - `selection`: `color` (`vec4`), `baseTexture`, `varColor`, `varTexCoord`.
 - `minimap`: `col` (`vec4`), `base` (`vec4`), `baseTexture`,
   `normalTexture`, `yawVec`, `varColor`, `varTexCoord`.

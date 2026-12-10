@@ -245,17 +245,20 @@ struct ShaderPackReport
  * `ShaderSource` clears the store when it is constructed and registers one
  * `MaterialUniformFactory` that reads it. Pack loading fills it before the
  * material shaders are rebuilt.
+ *
+ * Uniforms are stored per built-in material shader because a pack may expose
+ * the same pack-level uniform to several categories while `nodes.uniform.*`
+ * and `objects.uniform.*` only override the node/object shaders.
  */
 struct MaterialUniformStore
 {
-	std::vector<ShaderPackUniform> nodes;
-	std::vector<ShaderPackUniform> objects;
+	std::map<std::string, std::vector<ShaderPackUniform>> shaders;
 };
 
-/// Replace the material uniforms used by subsequently created node and object
-/// shaders.
-void setMaterialUniforms(std::vector<ShaderPackUniform> nodes,
-		std::vector<ShaderPackUniform> objects);
+/// Replace the material uniforms used by subsequently created material
+/// shaders, keyed by shader name (`nodes_shader`, `cloud_shader`, ...).
+void setMaterialUniforms(
+		std::map<std::string, std::vector<ShaderPackUniform>> shaders);
 
 /// Clear the material uniforms, so new shaders get no material setters.
 void clearMaterialUniforms();
@@ -270,12 +273,24 @@ public:
 	IShaderUniformSetter *create(const std::string &name) override;
 };
 
-/// Texture unit used for the texture exposed to the material shaders.
-///
-/// The nodes shader uses unit 0 for the node texture, unit 1 for the crack
-/// overlay and unit 3 for the shadow map; the object shader uses 0 and 3. Unit
-/// 2 is the only free unit on both, so the pack texture is bound there.
+/**
+ * Texture unit used for the texture exposed to the material shaders.
+ *
+ * The nodes shader uses unit 0 for the node texture, unit 1 for the crack
+ * overlay and unit 3 for the shadow map; the object shader uses 0 and 3. Unit
+ * 2 is the only free unit on both, so the pack texture is bound there.
+ */
 constexpr u8 MATERIAL_TEXTURE_UNIT = 2;
+
+/**
+ * Whether @p shader_name is a built-in material shader that declares
+ * `u_pack_texture` and receives the pack texture binding.
+ *
+ * Covered: nodes, objects (entities, wielded items), clouds, stars/sky,
+ * selection box, minimap and inventory previews. Every other shader (passes,
+ * shadow passes, the post-processing chain) does not declare the sampler.
+ */
+bool hasMaterialSampler(const std::string &shader_name);
 
 /**
  * Bind (or replace) the texture that the nodes and object shaders sample

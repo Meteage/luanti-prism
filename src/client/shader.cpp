@@ -873,10 +873,10 @@ void ShaderSource::generateShader(ShaderInfo &shaderinfo)
 
 	// Shader packs can expose one image or generated buffer to the material
 	// shaders on the only free texture unit (2). The sampler is declared for
-	// every variant so hooks and full replacements can sample it without a
-	// conditional, and `u_pack_texture_size` avoids a separate screen-size
-	// uniform for full-resolution prepare buffers.
-	if (name == "nodes_shader" || name == "object_shader") {
+	// every variant of those shaders so hooks and full replacements can sample
+	// it without a conditional, and `u_pack_texture_size` avoids a separate
+	// screen-size uniform for full-resolution prepare buffers.
+	if (shaderpack::hasMaterialSampler(name)) {
 		fragment_header +=
 				"uniform sampler2D u_pack_texture;\n"
 				"uniform mediump vec2 u_pack_texture_size;\n";
