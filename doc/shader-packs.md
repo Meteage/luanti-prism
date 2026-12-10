@@ -75,7 +75,8 @@ opens (and creates, if needed) `<user>/shaderpacks/`.
 
 Each card has an info button, and the active pack also has a **Details**
 action. The details panel shows the format version, pass/buffer/texture/parameter
-counts, and a pre-flight check of `pack.conf`: missing shader or texture files,
+counts, the material texture targets with their texture units, and a pre-flight
+check of `pack.conf`: missing shader or texture files,
 undeclared buffer or texture references, invalid `format_version`, unknown
 program categories and similar configuration mistakes. This check reads files
 only; GLSL compilation still happens when the world is entered, so a pack can

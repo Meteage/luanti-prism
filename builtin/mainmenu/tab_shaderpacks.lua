@@ -512,6 +512,42 @@ local function analyze_pack(dir, conf)
 		end
 	end
 
+	-- Material textures (buffer.<name>.material / texture.<name>.material).
+	-- Buffers are assigned first, then textures, exactly like the engine.
+	local function is_true(value)
+		value = trim(value):lower()
+		return value == "true" or value == "yes" or value == "on" or
+				value == "1"
+	end
+
+	local material_targets = {}
+	for _, buffer_name in ipairs(buffer_names) do
+		if is_true(get("buffer." .. buffer_name .. ".material")) then
+			material_targets[#material_targets + 1] = {
+				name = "buffer." .. buffer_name, buffer = true}
+		end
+	end
+	for _, texture_name in ipairs(texture_names) do
+		if is_true(get("texture." .. texture_name .. ".material")) then
+			material_targets[#material_targets + 1] = {
+				name = "texture." .. texture_name, buffer = false}
+		end
+	end
+	for i, target in ipairs(material_targets) do
+		if i > 2 then
+			add("warning", "material texture \"" .. target.name ..
+					"\": only two targets are supported; this one is ignored")
+		else
+			target.unit = 1 + i -- texture unit 2 or 3
+		end
+	end
+	if #material_targets > 1 and
+			core.settings:get_bool("enable_dynamic_shadows") then
+		add("warning", "only one material texture is exposed while dynamic " ..
+				"shadows are enabled (texture unit 3 holds the shadow map)")
+		material_targets[2].unit = nil
+	end
+
 	-- Pass names from `passes` and from v2 pass keys.
 	local pass_names = {}
 	local pass_seen = {}
@@ -719,6 +755,7 @@ local function analyze_pack(dir, conf)
 		format_version = format_version,
 		has_v2_keys = has_v2_keys,
 		passes = pass_names,
+		material_targets = material_targets,
 		problems = problems,
 		counts = counts,
 	}
@@ -755,6 +792,7 @@ local function read_pack(dir, name, source)
 		format_version = analysis.format_version,
 		has_v2_keys = analysis.has_v2_keys,
 		counts = analysis.counts,
+		material_targets = analysis.material_targets,
 		problems = analysis.problems,
 		passes = analysis.passes,
 	}
@@ -885,6 +923,20 @@ local function get_details_formspec(pack)
 	out[#out + 1] = ("label[0.15,%f;%s]"):format(y,
 			core.colorize(C.text, fitted_escaped(summary, CW - 0.3)))
 	y = y + label_h + 0.5
+
+	if pack.material_targets and #pack.material_targets > 0 then
+		local parts = {}
+		for _, target in ipairs(pack.material_targets) do
+			parts[#parts + 1] = target.unit and
+					("%s (unit %d)"):format(target.name, target.unit) or
+					(target.name .. " (ignored)")
+		end
+		out[#out + 1] = ("label[0.15,%f;%s]"):format(y,
+				core.colorize(C.text_dim, fitted_escaped(
+						fgettext("Material textures: $1",
+								table.concat(parts, ", ")), CW - 0.3)))
+		y = y + label_h + 0.5
+	end
 
 	if pack.author then
 		out[#out + 1] = ("label[0.15,%f;%s]"):format(y,
