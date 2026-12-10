@@ -274,47 +274,51 @@ public:
 };
 
 /**
- * Texture unit used for the texture exposed to the material shaders.
+ * Texture units used for the images exposed to the material shaders.
  *
- * The nodes shader uses unit 0 for the node texture, unit 1 for the crack
- * overlay and unit 3 for the shadow map; the object shader uses 0 and 3. Unit
- * 2 is the only free unit on both, so the pack texture is bound there.
+ * Unit 0 holds the node/entity texture and unit 1 the crack overlay, so the
+ * pack can use unit 2 and (when dynamic shadows are disabled) unit 3. The
+ * shadow map occupies unit 3 whenever shadows are enabled, which is why a pack
+ * may only expose one target in that case.
  */
 constexpr u8 MATERIAL_TEXTURE_UNIT = 2;
+constexpr size_t MAX_MATERIAL_TEXTURES = 2;
 
 /**
- * Whether @p shader_name is a built-in material shader that declares
- * `u_pack_texture` and receives the pack texture binding.
+ * Whether @p shader_name is a built-in material shader that declares the
+ * pack texture samplers and receives the texture bindings.
  *
  * Covered: nodes, objects (entities, wielded items), clouds, stars/sky,
  * selection box, minimap and inventory previews. Every other shader (passes,
- * shadow passes, the post-processing chain) does not declare the sampler.
+ * shadow passes, the post-processing chain) does not declare the samplers.
  */
 bool hasMaterialSampler(const std::string &shader_name);
 
 /**
- * Bind (or replace) the texture that the nodes and object shaders sample
- * through `u_pack_texture`.
+ * Bind (or replace) the texture of one material slot.
  *
- * Called once by the pack loader for an image exposed with
+ * Slot 0 is texture unit 2 (`u_pack_texture`), slot 1 is unit 3
+ * (`u_pack_texture2`). Called by the pack loader for images exposed with
  * `texture.<name>.material = true`, or once per frame by the pre-3D pass chain
- * for a buffer exposed with `buffer.<name>.material = true`. The pointer is
+ * for buffers exposed with `buffer.<name>.material = true`. The pointer is
  * owned by the driver or the render pipeline; this module never deletes it.
  */
-void setMaterialTexture(video::ITexture *texture, v2u32 size);
+void setMaterialTexture(u8 slot, video::ITexture *texture, v2u32 size);
 
-/// Forget the texture bound by setMaterialTexture(). The material shaders then
-/// sample the unbound unit, which reads as transparent black.
-void clearMaterialTexture();
+/// Forget the texture bound to one slot.
+void clearMaterialTexture(u8 slot);
 
-/// The currently bound material texture, or nullptr.
-video::ITexture *getMaterialTexture();
+/// Forget both material texture slots.
+void clearMaterialTextures();
 
-/// Size of the currently bound material texture in pixels (0x0 if none).
-v2u32 getMaterialTextureSize();
+/// The currently bound texture of a slot, or nullptr.
+video::ITexture *getMaterialTexture(u8 slot);
+
+/// Size of the currently bound texture of a slot in pixels (0x0 if none).
+v2u32 getMaterialTextureSize(u8 slot);
 
 /**
- * Forget the material texture if it belongs to @p buffer.
+ * Forget any material texture that belongs to @p buffer.
  *
  * Called from TextureBuffer's destructor so a destroyed render pipeline can
  * never leave the material shaders pointing at freed render targets.
@@ -322,8 +326,8 @@ v2u32 getMaterialTextureSize();
 void forgetMaterialTextureBuffer(const TextureBuffer *buffer);
 
 /**
- * Creates setters that expose the pack texture and its size to the nodes and
- * object material shaders. Registered once per ShaderSource, like the material
+ * Creates setters that expose the pack textures and their sizes to the
+ * material shaders. Registered once per ShaderSource, like the material
  * uniform factory, so no per-shader allocation happens here.
  */
 class MaterialTextureFactory : public IShaderUniformSetterFactory
@@ -406,21 +410,29 @@ public:
 	/// write a named buffer.
 	bool hasPreparePasses() const;
 
-	/// Name of the buffer exposed to the material shaders through
-	/// `u_pack_texture`, or an empty string when no buffer is exposed.
-	const std::string &getMaterialBufferName() const
-	{ return m_material_buffer; }
+	/// One image or buffer exposed to the material shaders.
+	struct MaterialTarget
+	{
+		std::string name;
+		/// True for `buffer.<name>.material`, false for
+		/// `texture.<name>.material = true`.
+		bool buffer = false;
+		/// Texture unit the target is bound to.
+		u8 unit = MATERIAL_TEXTURE_UNIT;
+	};
 
-	/// Slot of the buffer returned by getMaterialBufferName(), or 0xFF.
-	u8 getMaterialBufferSlot() const;
+	/// Targets exposed to the material shaders, in unit order (unit 2 first).
+	/// Empty when the pack exposes nothing; never longer than
+	/// MAX_MATERIAL_TEXTURES.
+	const std::vector<MaterialTarget> &getMaterialTargets() const
+	{ return m_material_targets; }
 
-	/// Name of the image exposed to the material shaders through
-	/// `u_pack_texture`, or an empty string when no image is exposed.
-	const std::string &getMaterialTextureName() const
-	{ return m_material_texture; }
+	/// Whether any material target is a named buffer (needs a pipeline step).
+	bool hasMaterialBuffer() const;
 
-	/// Load (or return the cached) image named by getMaterialTextureName().
-	video::ITexture *getMaterialTexture(video::IVideoDriver *driver);
+	/// Load (or return the cached) image of an exposed texture target.
+	video::ITexture *getMaterialImage(video::IVideoDriver *driver,
+			const std::string &name);
 
 	/// Whether material effects are still active. Cleared by
 	/// disableMaterialEffects().
@@ -649,10 +661,8 @@ private:
 	// from m_passes so each list can be appended at the right place in the
 	// rendering pipeline.
 	std::vector<Pass> m_prepare_passes;
-	// Name of the buffer or image exposed to the material shaders, if any.
-	// A buffer wins over an image when a pack declares both.
-	std::string m_material_buffer;
-	std::string m_material_texture;
+	// Images or buffers exposed to the material shaders, in unit order.
+	std::vector<MaterialTarget> m_material_targets;
 	// Parsed v2 declarations. Buffers are allocated by appendPasses(); pack
 	// textures are loaded on first use while building the pipeline.
 	std::map<std::string, ShaderPackBuffer> m_buffers;

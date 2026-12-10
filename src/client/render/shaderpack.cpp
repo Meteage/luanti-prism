@@ -1168,7 +1168,7 @@ std::unique_ptr<ShaderPack> ShaderPack::load(Client *client,
 	g_last_report = ShaderPackReport();
 	// A previous pack may have exposed an image or buffer to the material
 	// shaders; drop that binding before the new pack sets its own.
-	clearMaterialTexture();
+	clearMaterialTextures();
 	if (!client)
 		return nullptr;
 	std::unique_ptr<ShaderPack> pack(new ShaderPack());
@@ -1231,7 +1231,7 @@ bool disablePreloaded(Client *client)
 	// The pack is unusable now: drop it so addPostProcessing() and
 	// addShaderPackOnly() do not append its passes to the next pipeline.
 	g_preloaded_pack.reset();
-	clearMaterialTexture();
+	clearMaterialTextures();
 	return true;
 }
 
@@ -1930,32 +1930,47 @@ bool ShaderPack::loadFromSetting(Client *client)
 	if (!parsePackUniforms(conf))
 		return false;
 
-	// Resolve `buffer.<name>.material` / `texture.<name>.material`. Only one
-	// texture unit is free in the material shaders, so a pack may expose at
-	// most one image or buffer; a buffer wins because it can be generated
-	// before the scene by a prepare pass.
-	for (const auto &entry : m_buffers) {
-		if (!entry.second.material)
-			continue;
-		if (!m_material_buffer.empty() || !m_material_texture.empty())
-			addWarning("more than one material texture is declared; only "
-					"one can be sampled as u_pack_texture");
-		m_material_buffer = entry.first;
-	}
-	for (const auto &entry : m_textures) {
-		if (!entry.second.material)
-			continue;
-		if (!m_material_texture.empty())
-			addWarning("more than one texture has material = true; using \"" +
-					m_material_texture + "\"");
-		else
-			m_material_texture = entry.first;
-	}
-	if (!m_material_buffer.empty() && !m_material_texture.empty()) {
-		addWarning("both buffer \"" + m_material_buffer + "\" and texture \"" +
-				m_material_texture + "\" are exposed to the material shaders; "
-				"the buffer wins");
-		m_material_texture.clear();
+	// Resolve `buffer.<name>.material` / `texture.<name>.material`. The
+	// material shaders have two usable texture units (2 and 3); unit 3 holds
+	// the shadow map when dynamic shadows are enabled, so in that case only one
+	// target can be exposed. Buffers are listed first so a pack that exposes
+	// both a generated buffer and an image keeps the buffer on unit 2.
+	{
+		std::vector<MaterialTarget> buffer_targets;
+		std::vector<MaterialTarget> texture_targets;
+		for (const auto &entry : m_buffers) {
+			if (entry.second.material)
+				buffer_targets.push_back({entry.first, true,
+						MATERIAL_TEXTURE_UNIT});
+		}
+		for (const auto &entry : m_textures) {
+			if (entry.second.material)
+				texture_targets.push_back({entry.first, false,
+						MATERIAL_TEXTURE_UNIT});
+		}
+
+		const bool shadows_enabled =
+				g_settings->getBool("enable_dynamic_shadows");
+		const size_t allowed = shadows_enabled ? 1 : MAX_MATERIAL_TEXTURES;
+		std::vector<MaterialTarget> targets = std::move(buffer_targets);
+		for (MaterialTarget &target : texture_targets)
+			targets.push_back(std::move(target));
+		if (targets.size() > allowed) {
+			addWarning("a pack may expose at most " +
+					std::to_string(allowed) + " material texture(s)" +
+					(shadows_enabled ? " while dynamic shadows are enabled "
+							"(unit 3 holds the shadow map)" : "") +
+					"; ignoring " + std::to_string(targets.size() - allowed) +
+					" of " + std::to_string(targets.size()));
+			targets.resize(allowed);
+		}
+		for (size_t i = 0; i < targets.size(); ++i) {
+			targets[i].unit = (u8)(MATERIAL_TEXTURE_UNIT + i);
+			m_material_targets.push_back(std::move(targets[i]));
+		}
+		if (m_material_targets.size() > 1 && shadows_enabled)
+			addWarning("unit 3 is used by the shadow map; disable "
+					"enable_dynamic_shadows to expose a second material texture");
 	}
 
 	// `passes` lists the pass names in rendering order. A v2 pack may omit it
@@ -2517,13 +2532,15 @@ bool ShaderPack::loadFromSetting(Client *client)
 		}
 	}
 
-	// A material buffer that no pass writes would make u_pack_texture sample
-	// an empty (black) render target. Warn instead of silently rendering black.
-	if (!m_material_buffer.empty()) {
+	// A material buffer that no pass writes would make its sampler read an
+	// empty (black) render target. Warn instead of silently rendering black.
+	for (const MaterialTarget &target : m_material_targets) {
+		if (!target.buffer)
+			continue;
 		bool written = false;
 		for (const Pass &pass : m_passes) {
 			for (const std::string &name : pass.output_buffers) {
-				if (name == m_material_buffer) {
+				if (name == target.name) {
 					written = true;
 					break;
 				}
@@ -2532,9 +2549,9 @@ bool ShaderPack::loadFromSetting(Client *client)
 				break;
 		}
 		if (!written) {
-			addWarning("buffer \"" + m_material_buffer + "\" is exposed to "
-					"the material shaders but no pass writes it; "
-					"u_pack_texture will sample an empty buffer");
+			addWarning("buffer \"" + target.name + "\" is exposed to "
+					"the material shaders but no pass writes it; its sampler "
+					"will read an empty buffer");
 		}
 	}
 
@@ -2573,19 +2590,23 @@ bool ShaderPack::loadFromSetting(Client *client)
 				<< std::endl;
 	}
 
-	// An image exposed to the material shaders is loaded once here. Buffers
+	// Images exposed to the material shaders are loaded once here. Buffers
 	// exposed the same way are bound every frame by the prepare-pass chain.
-	if (!m_material_texture.empty()) {
-		video::IVideoDriver *driver =
-				client->getSceneManager()->getVideoDriver();
-		video::ITexture *texture = getMaterialTexture(driver);
-		if (texture) {
-			const core::dimension2du size = texture->getSize();
-			setMaterialTexture(texture, v2u32(size.Width, size.Height));
-		} else {
-			addWarning("material texture \"" + m_material_texture +
-					"\" could not be loaded; u_pack_texture stays empty");
+	video::IVideoDriver *material_driver =
+			client->getSceneManager()->getVideoDriver();
+	for (const MaterialTarget &target : m_material_targets) {
+		if (target.buffer)
+			continue;
+		video::ITexture *texture = getMaterialImage(material_driver,
+				target.name);
+		if (!texture) {
+			addWarning("material texture \"" + target.name +
+					"\" could not be loaded; its sampler stays empty");
+			continue;
 		}
+		const core::dimension2du size = texture->getSize();
+		const u8 slot = (u8)(target.unit - MATERIAL_TEXTURE_UNIT);
+		setMaterialTexture(slot, texture, v2u32(size.Width, size.Height));
 	}
 
 	return true;
@@ -3519,23 +3540,18 @@ bool ShaderPack::hasPreparePasses() const
 			});
 }
 
-u8 ShaderPack::getMaterialBufferSlot() const
+bool ShaderPack::hasMaterialBuffer() const
 {
-	if (m_material_buffer.empty())
-		return 0xFF;
-	std::map<std::string, size_t> indices;
-	buildBufferIndices(indices);
-	auto it = indices.find(m_material_buffer);
-	if (it == indices.end())
-		return 0xFF;
-	return getBufferSlot(it->second);
+	return std::any_of(m_material_targets.begin(), m_material_targets.end(),
+			[](const MaterialTarget &target) { return target.buffer; });
 }
 
-video::ITexture *ShaderPack::getMaterialTexture(video::IVideoDriver *driver)
+video::ITexture *ShaderPack::getMaterialImage(video::IVideoDriver *driver,
+		const std::string &name)
 {
-	if (m_material_texture.empty() || !driver)
+	if (!driver)
 		return nullptr;
-	auto it = m_textures.find(m_material_texture);
+	auto it = m_textures.find(name);
 	if (it == m_textures.end())
 		return nullptr;
 	return getPackTexture(driver, it->second);
@@ -3977,7 +3993,7 @@ RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 namespace
 {
 
-struct MaterialTextureState
+struct MaterialTextureSlot
 {
 	video::ITexture *texture = nullptr;
 	v2u32 size;
@@ -3986,116 +4002,160 @@ struct MaterialTextureState
 	const TextureBuffer *owner = nullptr;
 };
 
+struct MaterialTextureState
+{
+	MaterialTextureSlot slots[MAX_MATERIAL_TEXTURES];
+};
+
 MaterialTextureState &materialTextureState()
 {
 	static MaterialTextureState state;
 	return state;
 }
 
-// Binds the texture of one named buffer for the following 3D draws. Runs once
-// per frame before the scene, so material shaders always sample the buffer
-// generated by the prepare passes of the same frame.
+// Binds the textures of the named buffers exposed to the material shaders for
+// the following 3D draws. Runs once per frame before the scene, so material
+// shaders always sample the buffers generated by the prepare passes of the
+// same frame.
 class MaterialBufferTextureStep : public TrivialRenderStep
 {
 public:
-	MaterialBufferTextureStep(TextureBuffer *buffer, u8 slot) :
-			m_buffer(buffer), m_slot(slot)
+	struct Binding
+	{
+		TextureBuffer *buffer;
+		u8 slot;
+		u8 unit;
+	};
+
+	MaterialBufferTextureStep(std::vector<Binding> bindings) :
+			m_bindings(std::move(bindings))
 	{}
 
 	void run(PipelineContext &) override
 	{
-		video::ITexture *texture = m_buffer ? m_buffer->getTexture(m_slot) :
-				nullptr;
 		MaterialTextureState &state = materialTextureState();
-		if (!texture) {
-			state.texture = nullptr;
-			state.size = v2u32();
-			state.owner = nullptr;
-			return;
+		for (const Binding &binding : m_bindings) {
+			video::ITexture *texture = binding.buffer ?
+					binding.buffer->getTexture(binding.slot) : nullptr;
+			const u8 index = binding.unit - MATERIAL_TEXTURE_UNIT;
+			if (index >= MAX_MATERIAL_TEXTURES)
+				continue;
+			MaterialTextureSlot &slot = state.slots[index];
+			if (!texture) {
+				slot.texture = nullptr;
+				slot.size = v2u32();
+				slot.owner = nullptr;
+				continue;
+			}
+			const core::dimension2du size = texture->getSize();
+			slot.texture = texture;
+			slot.size = v2u32(size.Width, size.Height);
+			slot.owner = binding.buffer;
 		}
-		const core::dimension2du size = texture->getSize();
-		state.texture = texture;
-		state.size = v2u32(size.Width, size.Height);
-		state.owner = m_buffer;
 	}
 
 private:
-	TextureBuffer *m_buffer;
-	u8 m_slot;
+	std::vector<Binding> m_bindings;
 };
 
 class MaterialTextureSetter : public IShaderUniformSetter
 {
 	CachedPixelShaderSetting<s32> m_sampler{"u_pack_texture"};
 	CachedPixelShaderSetting<f32, 2> m_size{"u_pack_texture_size"};
+	CachedPixelShaderSetting<s32> m_sampler2{"u_pack_texture2"};
+	CachedPixelShaderSetting<f32, 2> m_size2{"u_pack_texture2_size"};
 
 public:
 	void onSetUniforms(video::IMaterialRendererServices *services) override
 	{
-		video::ITexture *texture = getMaterialTexture();
-		if (!texture)
-			return;
 		// The driver binds the material's texture layers before the shader
-		// callback runs, and the shadow map occupies unit 3, so bind the pack
-		// texture to the free unit 2 here.
-		const bool bound = services->getVideoDriver()->setTexture(
-				MATERIAL_TEXTURE_UNIT, texture);
-		if (!bound) {
-			// The driver has no free unit for the pack texture (unlikely on
-			// desktop, possible on very limited GLES drivers). Warn once so a
-			// pack that samples it does not silently read black.
-			static bool warned = false;
-			if (!warned) {
-				warned = true;
-				warningstream << "Shader pack: the video driver cannot bind "
-						"the material texture to unit "
-						<< (int)MATERIAL_TEXTURE_UNIT
-						<< "; material shaders will sample an empty texture"
-						<< std::endl;
+		// callback runs, so bind the pack textures afterwards. Unit 2 is free
+		// for every material shader; unit 3 only when shadows are off, which
+		// the pack loader already checks.
+		for (size_t i = 0; i < MAX_MATERIAL_TEXTURES; ++i) {
+			video::ITexture *texture = getMaterialTexture((u8)i);
+			if (!texture)
+				continue;
+			const u8 unit = (u8)(MATERIAL_TEXTURE_UNIT + i);
+			if (!services->getVideoDriver()->setTexture(unit, texture)) {
+				// The driver has no free unit for the pack texture (unlikely
+				// on desktop, possible on very limited GLES drivers). Warn
+				// once so a pack that samples it does not silently read black.
+				static bool warned = false;
+				if (!warned) {
+					warned = true;
+					warningstream << "Shader pack: the video driver cannot "
+							"bind the material texture to unit " << (int)unit
+							<< "; material shaders will sample an empty "
+							"texture" << std::endl;
+				}
+				continue;
+			}
+			const core::dimension2du size = texture->getSize();
+			s32 sampler_unit = unit;
+			if (i == 0) {
+				m_sampler.set(&sampler_unit, services);
+				m_size.set(v2f((f32)size.Width, (f32)size.Height), services);
+			} else {
+				m_sampler2.set(&sampler_unit, services);
+				m_size2.set(v2f((f32)size.Width, (f32)size.Height),
+						services);
 			}
 		}
-		s32 unit = MATERIAL_TEXTURE_UNIT;
-		m_sampler.set(&unit, services);
-		const core::dimension2du size = texture->getSize();
-		m_size.set(v2f((f32)size.Width, (f32)size.Height), services);
 	}
 };
 
 } // namespace
 
-void setMaterialTexture(video::ITexture *texture, v2u32 size)
+void setMaterialTexture(u8 slot, video::ITexture *texture, v2u32 size)
 {
-	MaterialTextureState &state = materialTextureState();
-	state.texture = texture;
-	state.size = size;
-	state.owner = nullptr;
+	if (slot >= MAX_MATERIAL_TEXTURES)
+		return;
+	MaterialTextureSlot &entry = materialTextureState().slots[slot];
+	entry.texture = texture;
+	entry.size = size;
+	entry.owner = nullptr;
 }
 
-void clearMaterialTexture()
+void clearMaterialTexture(u8 slot)
 {
-	MaterialTextureState &state = materialTextureState();
-	state.texture = nullptr;
-	state.size = v2u32();
-	state.owner = nullptr;
+	if (slot >= MAX_MATERIAL_TEXTURES)
+		return;
+	MaterialTextureSlot &entry = materialTextureState().slots[slot];
+	entry.texture = nullptr;
+	entry.size = v2u32();
+	entry.owner = nullptr;
 }
 
-video::ITexture *getMaterialTexture()
+void clearMaterialTextures()
 {
-	return materialTextureState().texture;
+	for (size_t i = 0; i < MAX_MATERIAL_TEXTURES; ++i)
+		clearMaterialTexture((u8)i);
 }
 
-v2u32 getMaterialTextureSize()
+video::ITexture *getMaterialTexture(u8 slot)
 {
-	return materialTextureState().size;
+	if (slot >= MAX_MATERIAL_TEXTURES)
+		return nullptr;
+	return materialTextureState().slots[slot].texture;
+}
+
+v2u32 getMaterialTextureSize(u8 slot)
+{
+	if (slot >= MAX_MATERIAL_TEXTURES)
+		return v2u32();
+	return materialTextureState().slots[slot].size;
 }
 
 void forgetMaterialTextureBuffer(const TextureBuffer *buffer)
 {
-	MaterialTextureState &state = materialTextureState();
-	if (state.owner && state.owner == buffer) {
-		state.texture = nullptr;
-		state.size = v2u32();
-		state.owner = nullptr;
+	for (size_t i = 0; i < MAX_MATERIAL_TEXTURES; ++i) {
+		MaterialTextureSlot &slot = materialTextureState().slots[i];
+		if (slot.owner && slot.owner == buffer) {
+			slot.texture = nullptr;
+			slot.size = v2u32();
+			slot.owner = nullptr;
+		}
 	}
 }
 
@@ -4137,13 +4197,26 @@ RenderStep *ShaderPack::appendPreparePasses(RenderPipeline *pipeline,
 
 	RenderStep *last_step = nullptr;
 
-	// Bind the material buffer even when the pack has no pre-3D passes: a
-	// post-3D pass may write it, and the material shaders should still see the
+	// Bind the material buffers even when the pack has no pre-3D passes: a
+	// post-3D pass may write one, and the material shaders should still see the
 	// buffer from the previous frame rather than a stale binding.
-	const u8 material_slot = getMaterialBufferSlot();
-	if (material_slot != 0xFF)
-		last_step = pipeline->addStep<MaterialBufferTextureStep>(buffer,
-				material_slot);
+	std::vector<MaterialBufferTextureStep::Binding> material_bindings;
+	{
+		std::map<std::string, size_t> indices;
+		buildBufferIndices(indices);
+		for (const MaterialTarget &target : m_material_targets) {
+			if (!target.buffer)
+				continue;
+			auto it = indices.find(target.name);
+			if (it == indices.end())
+				continue;
+			material_bindings.push_back({buffer, getBufferSlot(it->second),
+					target.unit});
+		}
+	}
+	if (!material_bindings.empty())
+		last_step = pipeline->addStep<MaterialBufferTextureStep>(
+				std::move(material_bindings));
 
 	if (!hasPreparePasses())
 		return last_step;

@@ -61,7 +61,7 @@ format only; Iris/OptiFine files are never loaded or emulated.
 | Pack-pass MRT outputs | Implemented | `pass.<name>.output` accepts up to four declared `buffer.<name>` targets with the same `scale`. The pass shader writes them with the `SHADERPACK_OUT0..3` macros; `scene` reads the first target. See [Pack-pass MRT outputs](#pack-pass-mrt-outputs). |
 | Per-category programs | Implemented | `program.<category>.vertex`, `.fragment` and `.hook` replace or extend the built-in terrain, water, entity, wield, cloud, star/sky, selection, minimap and inventory shaders. `program.terrain`/`water` alias `nodes_shader`; `program.entities`/`wield` alias `object_shader`. See [Per-category programs](#per-category-programs). |
 | Pre-3D `prepare` / `begin` stages | Implemented | Passes with `pass.<name>.stage = prepare` (or `begin`) run before the 3D scene, can read named buffers and pack textures, and must write a named buffer. See [Pre-3D stages](#pre-3d-stages). |
-| Material texture | Implemented | `buffer.<name>.material = true` or `texture.<name>.material = true` exposes one image or generated buffer to the nodes/object shaders as `u_pack_texture` (texture unit 2). See [Material texture](#material-texture). |
+| Material textures | Implemented | `buffer.<name>.material = true` or `texture.<name>.material = true` exposes up to two images/generated buffers to all material shaders as `u_pack_texture` (unit 2) and `u_pack_texture2` (unit 3). See [Material textures](#material-textures). |
 | Custom shadow programs | Not implemented | A pack can sample the engine shadow map but cannot replace the shadow rendering programs. |
 | Iris/OptiFine format | Not supported | No `shaders.properties`, zip loading, Minecraft block/entity IDs, biomes or dimensions. |
 
@@ -235,11 +235,11 @@ The built-in examples are installed in
   pack also works on drivers without MRT. It also hides the engine's box cloud
   mesh and renders a half-resolution volumetric cloud layer from the depth
   buffer instead.
-- `preglow`: a pre-3D example. A `prepare` pass generates a procedural light
-  halo into `buffer.glow` before the scene, and the node/object hooks sample it
-  through `u_pack_texture`; a cloud hook samples the same buffer. It has no
-  post-3D passes, so the visible effect is entirely produced by the material
-  shaders.
+- `preglow`: a pre-3D example. Two `prepare` passes generate a procedural
+  light halo (`buffer.glow`, unit 2) and a tileable pattern
+  (`buffer.pattern`, unit 3) before the scene; the node/object/cloud hooks
+  sample them through `u_pack_texture` / `u_pack_texture2`. It has no post-3D
+  passes, so the visible effect is entirely produced by the material shaders.
 
 The advanced examples, their cost and limitations at a glance:
 
@@ -643,15 +643,17 @@ Rules for pre-3D passes:
 The pre-3D stage also runs when `enable_post_processing = false`; the pack's
 buffers are created and filled before the scene in both modes.
 
-### Material texture
+### Material textures
 
-The nodes and object shaders can sample **one** pack texture or generated
-buffer through two uniforms that are always declared for those two shaders:
+The material shaders can sample up to **two** pack textures or generated
+buffers through uniforms that are always declared for those shaders:
 
 | Uniform | Type | Meaning |
 |---|---|---|
-| `u_pack_texture` | `sampler2D` | The exposed image or buffer, bound to texture unit 2. |
-| `u_pack_texture_size` | `vec2` | Pixel size of the exposed texture. |
+| `u_pack_texture` | `sampler2D` | First target, bound to texture unit 2. |
+| `u_pack_texture_size` | `vec2` | Pixel size of the first target. |
+| `u_pack_texture2` | `sampler2D` | Second target, bound to texture unit 3. |
+| `u_pack_texture2_size` | `vec2` | Pixel size of the second target. |
 
 Expose a texture or a buffer with one key:
 
@@ -665,19 +667,20 @@ buffer.glow.scale = 0.5
 buffer.glow.material = true
 ```
 
-- Only one target can be exposed, because the material shaders have a single
-  free texture unit. If a pack declares both a buffer and a texture, the
-  buffer wins and the pack logs a warning. Declaring several candidates keeps
-  the last one in sorted name order.
+- Buffers are assigned first, in sorted name order, then textures: the first
+  target goes to unit 2, the second to unit 3. A pack may expose at most two
+  targets; extra declarations are ignored with a warning.
+- **Unit 3 holds the shadow map when `enable_dynamic_shadows` is on.** In that
+  case only one target is exposed and the pack logs a warning, because binding
+  a pack texture there would break shadow sampling. Turn shadows off (or use a
+  single target) to use both slots.
 - For a buffer, the binding is refreshed once per frame before the scene, so
   material shaders always see the buffer generated in the same frame. A buffer
   written by a post-3D pass is one frame behind, because it is filled after
   the scene.
-- `u_pack_texture` is unit 2: unit 0 holds the node/entity texture, unit 1 the
-  crack overlay and unit 3 the shadow map. Packs cannot bind more than one
-  material texture. If the driver has fewer than three texture units the
-  binding is skipped and the engine logs one warning; the shaders then sample
-  an empty texture.
+- Unit 0 holds the node/entity texture and unit 1 the crack overlay. If the
+  driver has fewer than three texture units the binding is skipped and the
+  engine logs one warning; the shaders then sample an empty texture.
 - Sampling is available to material hooks and full material replacements of
   every built-in material shader: `nodes_shader` (terrain, water, nodes),
   `object_shader` (entities, wield), `cloud_shader`, `stars_shader`
@@ -1050,11 +1053,11 @@ reads it through `scene`, and the next frame reads it through `history.frame`.
 | `buffer.<name>.wrap` | `clamp`, `repeat` |
 | `buffer.<name>.clear` | `true` / `false` |
 | `buffer.<name>.history` | `true` / `false` |
-| `buffer.<name>.material` | `true` / `false` — expose it to the material shaders as `u_pack_texture` |
+| `buffer.<name>.material` | `true` / `false` — expose it to the material shaders (first target: `u_pack_texture`, second: `u_pack_texture2`) |
 | `texture.<name>.file` | image file inside the pack |
 | `texture.<name>.filter` | `nearest`, `linear` |
 | `texture.<name>.wrap` | `clamp`, `repeat` |
-| `texture.<name>.material` | `true` / `false` — expose it to the material shaders as `u_pack_texture` |
+| `texture.<name>.material` | `true` / `false` — expose it to the material shaders (first target: `u_pack_texture`, second: `u_pack_texture2`) |
 
 `texture.<name>.file` is a pack-relative path. It is resolved with the same
 path safety rules as `#include`, loaded through the video driver when the
@@ -1827,9 +1830,10 @@ force a G-buffer onto packs that only use `scene` and `depth`.
 - A material shader that samples `u_pack_texture` and gets black usually has
   no exposed texture: set `buffer.<name>.material = true` or
   `texture.<name>.material = true`, and make sure some pass actually writes the
-  buffer. Only the nodes and object shaders declare the sampler, and only one
-  texture can be exposed. If the log warns that the driver cannot bind the
-  material texture, the driver exposes fewer than three texture units.
+  buffer. All material shaders declare the samplers, but a pack exposes at most
+  two targets, and a second target (unit 3) is dropped while dynamic shadows
+  are enabled. If the log warns that the driver cannot bind the material
+  texture, the driver exposes fewer than three texture units.
 - `ssao`, `ssr` and `shadow-aware` read the `normal` G-buffer. If normals or
   the effect look wrong, check that the driver supports MRT and the
   compatibility GLSL path, and remember that a G-buffer pack disables

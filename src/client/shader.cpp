@@ -486,10 +486,10 @@ ShaderSource::ShaderSource()
 	addShaderUniformSetterFactory(
 			std::make_unique<shaderpack::MaterialUniformFactory>());
 
-	// The pack texture exposed to the nodes/object shaders (`u_pack_texture`).
-	// The factory only creates a setter for those two shaders, so no other
-	// material pays for it.
-	shaderpack::clearMaterialTexture();
+	// The pack textures exposed to the material shaders (`u_pack_texture` and
+	// `u_pack_texture2`). The factory only creates setters for material
+	// shaders, so no other shader pays for it.
+	shaderpack::clearMaterialTextures();
 	addShaderUniformSetterFactory(
 			std::make_unique<shaderpack::MaterialTextureFactory>());
 
@@ -879,7 +879,9 @@ void ShaderSource::generateShader(ShaderInfo &shaderinfo)
 	if (shaderpack::hasMaterialSampler(name)) {
 		fragment_header +=
 				"uniform sampler2D u_pack_texture;\n"
-				"uniform mediump vec2 u_pack_texture_size;\n";
+				"uniform mediump vec2 u_pack_texture_size;\n"
+				"uniform sampler2D u_pack_texture2;\n"
+				"uniform mediump vec2 u_pack_texture2_size;\n";
 	}
 
 	/// Unique name of this shader, for debug/logging

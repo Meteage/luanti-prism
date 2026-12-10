@@ -108,7 +108,7 @@ std::unique_ptr<RenderStep> create3DStage(Client *client, v2f scale)
 		TextureBuffer *shared_buffer = nullptr;
 		auto *pack = shaderpack::getPreloaded();
 		if (pack && (pack->hasPreparePasses() ||
-				!pack->getMaterialBufferName().empty())) {
+				pack->hasMaterialBuffer())) {
 			shared_buffer = pipeline->createOwned<TextureBuffer>();
 			pack->appendPreparePasses(pipeline, shared_buffer, scale, client);
 		}
