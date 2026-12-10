@@ -236,6 +236,13 @@ The built-in examples are installed in
   pack also works on drivers without MRT. It also hides the engine's box cloud
   mesh and renders a half-resolution volumetric cloud layer from the depth
   buffer instead.
+- `photon`: a Photon-inspired look. Sky pixels (depth at the far plane) are
+  replaced by a procedural atmosphere rebuilt from the camera ray: horizon to
+  zenith gradient, twilight band, sun and moon discs with glow, and stars at
+  night. The pack also chains depth-only SSAO, soft bloom, volumetric clouds
+  and a filmic split-tone grade, so it stays MSAA-friendly and works on drivers
+  without MRT. The engine sky dome and its sun/moon quads are intentionally
+  overdrawn.
 - `preglow`: a pre-3D example. Two `prepare` passes generate a procedural
   light halo (`buffer.glow`, unit 2) and a tileable pattern
   (`buffer.pattern`, unit 3) before the scene; the node/object/cloud hooks
@@ -249,6 +256,7 @@ The advanced examples, their cost and limitations at a glance:
 | `ssao` | `normal` | 3 passes, 1/2-res AO and blur | 4/8/12 samples | Half-resolution approximation; needs MRT; no sky/transparent normals |
 | `ssr` | `normal` | 1 full-res pass | 8/16/24 steps with wider low-tier stride | Screen-space only; off-screen/occluded geometry cannot reflect |
 | `motion-blur` | none | 1 full-res pass | 4/8/16 taps | Camera motion only; no per-object motion vectors |
+| `photon` | none | 10 passes, AO + bloom + cloud buffers | Fixed sample counts | Sky/moon are procedural; no SSR or PBR water |
 | `taa` | none | 2 full-res passes, full-res history | 3x3/3x3/5x5 clamp and blend scaling | Temporal smoothing, not jittered TAA antialiasing; can ghost |
 | `bloom` | none | 4 passes, 1/2 and 1/4-res buffers | fixed pass count | LDR threshold/blur, not physical glare |
 | `dof` | none | 2 passes, 1/2-res blur | fixed tap count | Single focus distance, no autofocus or true bokeh |
