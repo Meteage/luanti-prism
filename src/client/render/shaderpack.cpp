@@ -3584,7 +3584,8 @@ RenderStep *ShaderPack::appendPasses(RenderPipeline *pipeline,
 	bool wants_shadow = false;
 	bool wants_shadow_color = false;
 	const Pass *first_shadow_pass = nullptr;
-	for (const Pass &pass : m_passes) {
+	for (const Pass *pass_ptr : passes) {
+		const Pass &pass = *pass_ptr;
 		for (Pass::Input input : pass.inputs) {
 			if (input == Pass::Input::SHADOW ||
 					input == Pass::Input::SHADOW_COLOR) {
