@@ -145,14 +145,18 @@ void main(void)
 	} else {
 		color = texture2D(texture0, uv).rgb;
 
-		// Ambient occlusion from the depth-reconstructed SSAO chain.
+		float distance = linearDepth(raw_depth);
+
+		// Ambient occlusion from the depth-reconstructed SSAO chain. The AO
+		// buffer is half resolution, so fade it out before distant thin
+		// geometry (leaves, grass) turns into speckles.
 		float ao = texture2D(texture2, uv).r;
-		color *= mix(1.0, ao, clamp(u_ao_strength, 0.0, 1.0));
+		float ao_fade = 1.0 - smoothstep(48.0, 160.0, distance);
+		color *= mix(1.0, ao, clamp(u_ao_strength, 0.0, 1.0) * ao_fade);
 
 		// The built-in material shaders already apply engine fog. Only add the
 		// pack's own aerial perspective when fog is disabled.
 		if (fogDistance <= 0.0) {
-			float distance = linearDepth(raw_depth);
 			float haze = (1.0 - exp(-max(distance, 0.0) *
 					max(u_haze_density, 0.0))) * u_haze_strength;
 			color = mix(color, skyColor, clamp(haze, 0.0, 0.75));
