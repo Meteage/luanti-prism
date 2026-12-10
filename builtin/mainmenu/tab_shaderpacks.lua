@@ -521,17 +521,28 @@ local function analyze_pack(dir, conf)
 	end
 
 	local material_targets = {}
+	local buffer_targets = {}
 	for _, buffer_name in ipairs(buffer_names) do
 		if is_true(get("buffer." .. buffer_name .. ".material")) then
-			material_targets[#material_targets + 1] = {
-				name = "buffer." .. buffer_name, buffer = true}
+			buffer_targets[#buffer_targets + 1] = buffer_name
 		end
 	end
+	-- The engine assigns slots from std::map order, i.e. sorted by name.
+	table.sort(buffer_targets)
+	for _, buffer_name in ipairs(buffer_targets) do
+		material_targets[#material_targets + 1] = {
+			name = "buffer." .. buffer_name, buffer = true}
+	end
+	local texture_targets = {}
 	for _, texture_name in ipairs(texture_names) do
 		if is_true(get("texture." .. texture_name .. ".material")) then
-			material_targets[#material_targets + 1] = {
-				name = "texture." .. texture_name, buffer = false}
+			texture_targets[#texture_targets + 1] = texture_name
 		end
+	end
+	table.sort(texture_targets)
+	for _, texture_name in ipairs(texture_targets) do
+		material_targets[#material_targets + 1] = {
+			name = "texture." .. texture_name, buffer = false}
 	end
 	for i, target in ipairs(material_targets) do
 		if i > 2 then
