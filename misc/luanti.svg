@@ -1,183 +1,144 @@
-<?xml version="1.0" encoding="UTF-8" standalone="no"?>
-<!-- Created with Inkscape (http://www.inkscape.org/) -->
-
-<svg
-   xmlns:dc="http://purl.org/dc/elements/1.1/"
-   xmlns:cc="http://creativecommons.org/ns#"
-   xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
-   xmlns:svg="http://www.w3.org/2000/svg"
-   xmlns="http://www.w3.org/2000/svg"
-   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
-   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
-   width="48px"
-   height="48px"
-   id="svg2856"
-   version="1.1"
-   inkscape:version="0.47 r22583"
-   sodipodi:docname="minetest.svg"
-   inkscape:export-filename="/home/erlehmann/pics/icons/minetest/minetest-icon-24x24.png"
-   inkscape:export-xdpi="45"
-   inkscape:export-ydpi="45">
-  <defs
-     id="defs2858">
-    <filter
-       inkscape:collect="always"
-       id="filter3864">
-      <feGaussianBlur
-         inkscape:collect="always"
-         stdDeviation="0.20490381"
-         id="feGaussianBlur3866" />
-    </filter>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1000" height="1000">
+  <defs>
+    
+    <linearGradient id="glassLeft" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#D9F4FA" stop-opacity="0.42" />
+      <stop offset="100%" stop-color="#76C5D8" stop-opacity="0.18" />
+    </linearGradient>
+    <linearGradient id="glassRight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#BCECF7" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#5BA8BE" stop-opacity="0.16" />
+    </linearGradient>
+    
+    <linearGradient id="cubeTop" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#C8F1FA" />
+      <stop offset="100%" stop-color="#8FD9EC" />
+    </linearGradient>
+    <linearGradient id="cubeLeft" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#48B5E6" />
+      <stop offset="100%" stop-color="#2D96D2" />
+    </linearGradient>
+    <linearGradient id="cubeRight" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#3F82D8" />
+      <stop offset="100%" stop-color="#2C66BE" />
+    </linearGradient>
   </defs>
-  <sodipodi:namedview
-     id="base"
-     pagecolor="#ffffff"
-     bordercolor="#666666"
-     borderopacity="1.0"
-     inkscape:pageopacity="0.0"
-     inkscape:pageshadow="2"
-     inkscape:zoom="12.083333"
-     inkscape:cx="24"
-     inkscape:cy="24"
-     inkscape:current-layer="layer1"
-     showgrid="false"
-     inkscape:grid-bbox="true"
-     inkscape:document-units="px"
-     inkscape:window-width="1233"
-     inkscape:window-height="755"
-     inkscape:window-x="0"
-     inkscape:window-y="25"
-     inkscape:window-maximized="1">
-    <inkscape:grid
-       type="xygrid"
-       id="grid2866"
-       empspacing="2"
-       visible="true"
-       enabled="true"
-       snapvisiblegridlinesonly="true"
-       spacingx="0.5px"
-       spacingy="10px"
-       color="#ff0000"
-       opacity="0.1254902"
-       empcolor="#ff0000"
-       empopacity="0.25098039"
-       dotted="false" />
-    <inkscape:grid
-       type="axonomgrid"
-       id="grid2870"
-       units="px"
-       empspacing="1"
-       visible="true"
-       enabled="true"
-       snapvisiblegridlinesonly="true"
-       spacingy="1px"
-       originx="0px" />
-  </sodipodi:namedview>
-  <metadata
-     id="metadata2861">
-    <rdf:RDF>
-      <cc:Work
-         rdf:about="">
-        <dc:format>image/svg+xml</dc:format>
-        <dc:type
-           rdf:resource="http://purl.org/dc/dcmitype/StillImage" />
-        <dc:title />
-      </cc:Work>
-    </rdf:RDF>
-  </metadata>
-  <g
-     id="layer1"
-     inkscape:label="Layer 1"
-     inkscape:groupmode="layer">
-    <path
-       style="fill:#e9b96e;fill-opacity:1;stroke:#573a0d;stroke-width:1;stroke-linecap:square;stroke-linejoin:miter;stroke-miterlimit:4;stroke-opacity:1;stroke-dasharray:none;stroke-dashoffset:0"
-       d="M 6.1513775e-7,16 3.2110204e-7,28 21.035899,40.145082 l 21,-12.414519 0,-11.461126 L 20.78461,4 6.1513775e-7,16 z"
-       id="path3047"
-       transform="translate(3.4641013,6)"
-       sodipodi:nodetypes="ccccccc" />
-    <path
-       style="fill:#2e3436;fill-opacity:1;stroke:#2e3436;stroke-width:1;stroke-linecap:round;stroke-linejoin:miter;stroke-miterlimit:4;stroke-opacity:1;stroke-dasharray:none;stroke-dashoffset:0"
-       d="m 8.5,30.907477 -2,-1.1547 0,6 L 17.320508,42 l 0,-2 -1.732051,-1 0,-2 L 13.5,35.794229 l 0,-4 -5,-2.886752 0,2 z"
-       id="path3831"
-       sodipodi:nodetypes="ccccccccccc" />
-    <path
-       style="opacity:1;fill:#555753;fill-opacity:1;stroke:#2e3436;stroke-linejoin:miter"
-       d="m 6.9282032,36 3.4641018,-2 3.464101,2 1.643594,0.948929 0,2 2,1.154701 0,2 L 6.9282032,36 z"
-       id="path3870"
-       sodipodi:nodetypes="cccccccc" />
-    <path
-       style="fill:#fce94f;fill-opacity:1;stroke:#625802;stroke-width:1;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:4;stroke-opacity:1;stroke-dasharray:none;stroke-dashoffset:0"
-       d="M 25.980762,19 31.5,22.186533 l 0,2 L 38.09375,28 41.5625,26 45.5,23.730563 l 0,2.538874 0,-4 L 32.908965,15 25.980762,19 z"
-       id="path3851"
-       sodipodi:nodetypes="cccccccccc" />
-    <path
-       style="fill:#e9b96e;fill-opacity:1;stroke:#573a0d;stroke-width:1;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:4;stroke-opacity:1;stroke-dasharray:none;stroke-dashoffset:0.50000000000000000"
-       d="m 24.839746,18.341234 8.660254,-5 0,2 -8.660254,5 0,-2 z"
-       id="path5684"
-       sodipodi:nodetypes="ccccc" />
-    <path
-       style="fill:#73d216;fill-opacity:1;stroke:#325b09;stroke-width:1;stroke-linecap:square;stroke-linejoin:round;stroke-miterlimit:4;stroke-opacity:1;stroke-dasharray:none;stroke-dashoffset:0"
-       d="M 25.980762,5 3.4641016,18 17.5,26.10363 31.5,18.186533 24.839746,14.341234 33.5,9.341234 25.980762,5 z"
-       id="path3821"
-       sodipodi:nodetypes="ccccccc"
-       transform="translate(0,4)" />
-    <path
-       style="fill:#729fcf;fill-opacity:1;stroke:#19314b;stroke-width:1;stroke-linecap:round;stroke-linejoin:miter;stroke-miterlimit:4;stroke-opacity:1;stroke-dasharray:none;stroke-dashoffset:0"
-       d="m 17.5,28.10363 0,2 1.552559,0.89637 0,2 5.447441,3.145082 12,-7.071797 0,-2.14657 2,-1.1547 0,-1.54403 -7,-4.041452 -14,7.917097 z"
-       id="path3825"
-       sodipodi:nodetypes="ccccccccccc"
-       transform="translate(0,4)" />
-    <g
-       id="g5691"
-       style="stroke-linejoin:miter">
-      <path
-         sodipodi:nodetypes="ccccc"
-         id="path3862"
-         d="m 13.856406,20 6.928204,4 -6.928204,4 -6.9282028,-4 6.9282028,-4 z"
-         style="fill:#2e3436;fill-opacity:1;stroke:none;stroke-width:1;stroke-linecap:round;stroke-linejoin:miter;stroke-miterlimit:4;stroke-opacity:1;stroke-dasharray:none;stroke-dashoffset:0;filter:url(#filter3864);opacity:0.25000000000000000" />
-      <g
-         id="g3858"
-         style="stroke-linejoin:miter">
-        <path
-           style="fill:#c17d11;fill-opacity:1;stroke:#8f5902;stroke-width:1;stroke-linecap:round;stroke-linejoin:miter;stroke-miterlimit:4;stroke-opacity:1;stroke-dasharray:none;stroke-dashoffset:0"
-           d="m 15.588457,21 1.732051,1 1.732051,-1 0,-6 -1.732051,-1 -1.732051,1 0,6 z"
-           id="path3833"
-           sodipodi:nodetypes="ccccccc"
-           transform="translate(-3.4641015,2)" />
-        <path
-           style="fill:#4e9a06;fill-opacity:1;stroke:#316004;stroke-width:1;stroke-linecap:round;stroke-linejoin:miter;stroke-miterlimit:4;stroke-opacity:1;stroke-dasharray:none;stroke-dashoffset:0"
-           d="M 9.9641015,13.752777 17.320508,18 l 6.643593,-3.835681 0,-8.3286385 L 17.320508,2 9.9641015,6.2472233 l 0,7.5055537 z"
-           id="path3837"
-           transform="translate(-3.4641015,2)"
-           sodipodi:nodetypes="ccccccc" />
-      </g>
-    </g>
-    <g
-       id="g5686"
-       transform="translate(-4.2591582e-7,2)"
-       style="stroke-linejoin:miter">
-      <path
-         transform="translate(24.248712,-2)"
-         style="opacity:0.25000000000000000;fill:#2e3436;fill-opacity:1;stroke:none;filter:url(#filter3864);stroke-linejoin:miter"
-         d="m 13.856406,20 5.196153,3 -5.196153,3 -5.196152,-3 5.196152,-3 z"
-         id="path3868"
-         sodipodi:nodetypes="ccccc" />
-      <path
-         style="fill:#4e9a06;fill-opacity:1;stroke:#316004;stroke-width:1;stroke-linecap:round;stroke-linejoin:miter;stroke-miterlimit:4;stroke-opacity:1;stroke-dasharray:none;stroke-dashoffset:0"
-         d="M 15.71539,21.073285 17.320508,22 l 1.394882,-0.805336 0,-8.389328 L 17.320508,12 l -1.605118,1.073285 0,8 z"
-         id="path3853"
-         sodipodi:nodetypes="ccccccc"
-         transform="translate(20.78461,0)" />
-    </g>
-    <path
-       style="fill:none;fill-opacity:1;stroke:#ef2929;stroke-width:0.50000000000000000;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-opacity:1;stroke-dasharray:0.50000000000000000, 0.50000000000000000;stroke-dashoffset:0.25000000000000000"
-       d="M 12.124356,33 11.25833,32.5"
-       id="path3872"
-       sodipodi:nodetypes="cc" />
-    <path
-       style="fill:#888a85;stroke:#2e3436;stroke-width:1;stroke-linecap:round;stroke-linejoin:miter;stroke-miterlimit:4;stroke-opacity:1;stroke-dasharray:none;stroke-dashoffset:0.50000000000000000"
-       d="m 45.5,26.730563 -4,2.309401 0,1 -2,1.1547 0,2 -2,1.154701 0,4 8,-4.618802 0,-7 z"
-       id="path3874"
-       sodipodi:nodetypes="ccccccccc" />
+
+  
+  <rect width="1000" height="1000" fill="#0B1221" />
+
+  
+  <g stroke="none">
+    
+    <polygon points="500,197 313.8,304.5 340.7,320 500,228" fill="#B5EAF5" />
+    
+    <polygon points="500,197 686.2,304.5 659.3,320 500,228" fill="#9BDCEB" />
+    
+    <polygon points="686.2,304.5 686.2,519.5 659.3,504 659.3,320" fill="#82CDE0" />
+    
+    <polygon points="686.2,519.5 500,627 500,596 659.3,504" fill="#94D8E8" />
+    
+    <polygon points="500,627 313.8,519.5 340.7,504 500,596" fill="#A5E2F0" />
+    
+    <polygon points="313.8,519.5 313.8,304.5 340.7,320 340.7,504" fill="#BCECF7" />
+  </g>
+
+  
+  <g stroke="none">
+    <polygon points="500,197 313.8,519.5 500,424" fill="url(#glassLeft)" />
+    <polygon points="500,197 686.2,519.5 500,424" fill="url(#glassRight)" />
+    <polygon points="313.8,519.5 686.2,519.5 500,424" fill="#6BB8CC" fill-opacity="0.14" />
+  </g>
+
+  
+  <g stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" fill="none">
+    <line x1="500" y1="197" x2="500" y2="326" />
+    <line x1="313.8" y1="304.5" x2="415.1" y2="375" />
+    <line x1="686.2" y1="304.5" x2="584.9" y2="375" />
+    <line x1="313.8" y1="519.5" x2="415.1" y2="473" />
+    <line x1="686.2" y1="519.5" x2="584.9" y2="473" />
+    <line x1="500" y1="627" x2="500" y2="522" />
+  </g>
+
+  
+  <g stroke="#FFFFFF" stroke-width="9" stroke-linejoin="round">
+    
+    <polygon points="500,326 584.9,375 500,424 415.1,375" fill="url(#cubeTop)" />
+    
+    <polygon points="415.1,375 500,424 500,522 415.1,473" fill="url(#cubeLeft)" />
+    
+    <polygon points="584.9,375 500,424 500,522 584.9,473" fill="url(#cubeRight)" />
+  </g>
+
+  
+  <g stroke="none">
+    
+    <polygon points="432,373 536,346 628,240 650,263 544,358" fill="#EE3E38" />
+    
+    <polygon points="432,373 544,358 650,263 671,285 550,369" fill="#F88D2B" />
+    
+    <polygon points="432,373 550,369 671,285 691,305 556,381" fill="#FAD52B" />
+    
+    <polygon points="432,373 556,381 691,305 691,336 562,393" fill="#43B962" />
+    
+    <polygon points="432,373 562,393 691,336 691,366 568,405" fill="#2A92DF" />
+    
+    <polygon points="432,373 568,405 691,366 691,396 574,417" fill="#8249C9" />
+  </g>
+
+  
+  <polygon points="230,464 434,368 434,378 230,482" fill="#FFFFFF" />
+
+  
+  <g fill="none" stroke="#FFFFFF" stroke-width="10" stroke-linejoin="round">
+    
+    <polygon points="500,197 686.2,304.5 686.2,519.5 500,627 313.8,519.5 313.8,304.5" />
+    
+    <polygon points="500,197 686.2,519.5 313.8,519.5" />
+  </g>
+
+  
+  
+  <g transform="translate(650, 222)">
+    <polygon points="0,-18 15.6,-9 0,0 -15.6,-9" fill="#FF6E66" />
+    <polygon points="-15.6,-9 0,0 0,18 -15.6,9" fill="#E83831" />
+    <polygon points="15.6,-9 0,0 0,18 15.6,9" fill="#B5221C" />
+  </g>
+  
+  <g transform="translate(690, 267)">
+    <polygon points="0,-19 16.5,-9.5 0,0 -16.5,-9.5" fill="#FFE055" />
+    <polygon points="-16.5,-9.5 0,0 0,19 -16.5,9.5" fill="#F7A823" />
+    <polygon points="16.5,-9.5 0,0 0,19 16.5,9.5" fill="#D47412" />
+  </g>
+  
+  <g transform="translate(737, 286)">
+    <polygon points="0,-19 16.5,-9.5 0,0 -16.5,-9.5" fill="#8BE38C" />
+    <polygon points="-16.5,-9.5 0,0 0,19 -16.5,9.5" fill="#46B863" />
+    <polygon points="16.5,-9.5 0,0 0,19 16.5,9.5" fill="#2B8A45" />
+  </g>
+  
+  <g transform="translate(715, 338)">
+    <polygon points="0,-17 14.7,-8.5 0,0 -14.7,-8.5" fill="#8CD8F8" />
+    <polygon points="-14.7,-8.5 0,0 0,17 -14.7,8.5" fill="#3BA4DF" />
+    <polygon points="14.7,-8.5 0,0 0,17 14.7,8.5" fill="#2376B5" />
+  </g>
+  
+  <g transform="translate(750, 348)">
+    <polygon points="0,-11 9.5,-5.5 0,0 -9.5,-5.5" fill="#7AC0F5" />
+    <polygon points="-9.5,-5.5 0,0 0,11 -9.5,5.5" fill="#3B82D6" />
+    <polygon points="9.5,-5.5 0,0 0,11 9.5,5.5" fill="#2457A8" />
+  </g>
+  
+  <g transform="translate(713, 386)">
+    <polygon points="0,-18 15.6,-9 0,0 -15.6,-9" fill="#C28BF5" />
+    <polygon points="-15.6,-9 0,0 0,18 -15.6,9" fill="#8E4ED4" />
+    <polygon points="15.6,-9 0,0 0,18 15.6,9" fill="#632DA3" />
+  </g>
+
+  
+  <g text-anchor="middle" fill="#FFFFFF" font-family="&#39;Montserrat&#39;, &#39;Segoe UI&#39;, &#39;PingFang SC&#39;, &#39;Noto Sans SC&#39;, &#39;Microsoft YaHei&#39;, sans-serif">
+    <text x="500" y="736" font-size="94" font-weight="900" letter-spacing="10">LUANTI</text>
+    <text x="500" y="822" font-size="78" font-weight="700" letter-spacing="4">棱镜引擎版</text>
+    <text x="500" y="868" font-size="26" font-weight="600" letter-spacing="4" fill="#E6EEF8">PRISM ENGINE EDITION</text>
   </g>
 </svg>

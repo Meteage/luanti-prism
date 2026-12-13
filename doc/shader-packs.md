@@ -1307,7 +1307,7 @@ tint before fog:
 ```ini
 title = 完整地形替换示例
 description = 示例完整替换光影包：复制内置节点 shader 并加暖色地形色调。
-author = Luanti Neo
+author = Luanti Prism
 
 nodes.vertex = nodes.vert
 nodes.fragment = nodes.frag

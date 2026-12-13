@@ -9,7 +9,7 @@ set(PROJECT_NAME_CAPITALIZED "Luanti")
 # Human-readable product name used in window captions, menus and dialogs.
 # Kept separate from PROJECT_NAME so the executable, paths and the
 # core.get_version().project value stay compatible.
-set(PROJECT_DISPLAY_NAME "Luanti Neo")
+set(PROJECT_DISPLAY_NAME "Luanti Prism")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED TRUE)
