@@ -100,17 +100,17 @@ local function sidebar_formspec(self, plan)
 	local max_right = SW - 0.15
 
 	-- brand
-	out[#out + 1] = ("image[0.4,0.42;0.62,0.62;%s]"):format(mm_theme.tex("logo.png"))
-	out[#out + 1] = "label[1.14,0.6;Luanti Prism]"
+	out[#out + 1] = ("image[0.2,0.2;1.3,1.3;%s]"):format(mm_theme.tex("logo.png"))
+	out[#out + 1] = "label[1.62,0.55;Luanti Prism]"
 	local version = ""
 	if core.get_version then
 		version = core.get_version().string or ""
 	end
-	out[#out + 1] = ("label[1.14,1.0;%s]"):format(core.colorize(C.text_dim, version))
-	out[#out + 1] = ("box[0.3,1.35;%f,0.04;%s]"):format(SW - 0.6, C.edge_light)
+	out[#out + 1] = ("label[1.62,0.95;%s]"):format(core.colorize(C.text_dim, version))
+	out[#out + 1] = ("box[0.2,1.55;%f,0.04;%s]"):format(SW - 0.4, C.edge_light)
 
 	-- grouped pages (about is rendered at the bottom instead)
-	local y = 1.65
+	local y = 1.85
 	local about_index
 	for i, tab in ipairs(self.tablist) do
 		if tab.name == "about" then

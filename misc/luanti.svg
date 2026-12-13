@@ -25,7 +25,7 @@
   </defs>
 
   
-  <rect width="1000" height="1000" fill="#0B1221" />
+  <g transform="translate(500,500) scale(1.55) translate(-500,-412)">
 
   
   <g stroke="none">
@@ -136,9 +136,5 @@
   </g>
 
   
-  <g text-anchor="middle" fill="#FFFFFF" font-family="&#39;Montserrat&#39;, &#39;Segoe UI&#39;, &#39;PingFang SC&#39;, &#39;Noto Sans SC&#39;, &#39;Microsoft YaHei&#39;, sans-serif">
-    <text x="500" y="736" font-size="94" font-weight="900" letter-spacing="10">LUANTI</text>
-    <text x="500" y="822" font-size="78" font-weight="700" letter-spacing="4">棱镜引擎版</text>
-    <text x="500" y="868" font-size="26" font-weight="600" letter-spacing="4" fill="#E6EEF8">PRISM ENGINE EDITION</text>
   </g>
 </svg>
