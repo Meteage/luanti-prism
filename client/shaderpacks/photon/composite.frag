@@ -22,6 +22,7 @@ uniform float fogDistance;
 uniform float rainStrength;
 
 uniform vec3 skyColor;
+uniform vec3 dayLight;
 uniform vec3 sunColor;
 uniform vec3 moonColor;
 uniform vec3 sunPosition;
@@ -46,6 +47,7 @@ uniform float u_sky_sun_size;
 uniform float u_sky_sun_glow;
 uniform float u_sky_stars;
 uniform float u_sky_horizon;
+uniform float u_night_lift;
 uniform float u_grain;
 
 CENTROID_ VARYING_ mediump vec2 varTexCoord;
@@ -164,6 +166,17 @@ void main(void)
 	}
 
 	color += texture2D(texture3, uv).rgb * clamp(u_bloom_strength, 0.0, 1.5);
+
+	// Night lift: pure black nights hide the world on small screens. Raise the
+	// shadows with a gamma-style curve (keeps highlights intact) plus a faint
+	// cool ambient so silhouettes stay readable. Fades out as the sun rises.
+	float night = 1.0 - smoothstep(0.04, 0.30, dot(max(dayLight, 0.0), LUMA));
+	float lift = clamp(u_night_lift, 0.0, 1.0) * night;
+	if (lift > 0.001) {
+		vec3 lifted = pow(max(color, 0.0), vec3(1.0 / (1.0 + lift * 1.6)));
+		color = mix(color, lifted, lift);
+		color += vec3(0.012, 0.016, 0.028) * lift;
+	}
 
 	float rain = clamp(rainStrength, 0.0, 1.0);
 	if (rain > 0.001) {
